@@ -205,6 +205,15 @@ describe('schedulerStore', () => {
       ])
     })
 
+    it('leaves an empty schedule unchanged', () => {
+      const before = useSchedulerStore.getState().schedule
+      useSchedulerStore.getState().reorderTargets(0, 0)
+      useSchedulerStore.getState().reorderTargets(2, 5)
+
+      expect(useSchedulerStore.getState().schedule.targets).toEqual([])
+      expect(useSchedulerStore.getState().schedule.updatedAt).toBe(before.updatedAt)
+    })
+
     it('clamps indices below zero to the first position', () => {
       three()
       useSchedulerStore.getState().reorderTargets(2, -3)

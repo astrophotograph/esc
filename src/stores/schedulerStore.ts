@@ -92,6 +92,7 @@ export const useSchedulerStore = create<SchedulerStore>()(
       reorderTargets: (fromIndex, toIndex) =>
         set((state) => {
           const targets = [...state.schedule.targets]
+          if (targets.length === 0) return {}
           const clampedFrom = Math.max(0, Math.min(fromIndex, targets.length - 1))
           const clampedTo = Math.max(0, Math.min(toIndex, targets.length - 1))
           const [item] = targets.splice(clampedFrom, 1)
