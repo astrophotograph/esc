@@ -198,6 +198,22 @@ describe('imagingStore', () => {
     })
   })
 
+  describe('missing telescope', () => {
+    it.each([
+      ['stopSession', () => useImagingStore.getState().stopSession('scope-unknown')],
+      ['updateSession', () => useImagingStore.getState().updateSession('scope-unknown', { exposure: 5 })],
+      ['incrementFrameCount', () => useImagingStore.getState().incrementFrameCount('scope-unknown')],
+    ])('%s for a telescope with no session leaves sessions unchanged', (_, action) => {
+      useImagingStore.getState().startSession('scope-1', makeSession({ frameCount: 2 }))
+      const before = useImagingStore.getState().sessions
+
+      action()
+
+      expect(useImagingStore.getState().sessions).toEqual(before)
+      expect(Object.keys(useImagingStore.getState().sessions)).toEqual(['scope-1'])
+    })
+  })
+
   describe('processed images', () => {
     it('setProcessedImages replaces the whole list', () => {
       useImagingStore.getState().addProcessedImage(makeProcessedImage('a'))

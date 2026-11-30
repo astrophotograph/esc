@@ -169,32 +169,38 @@ export const useImagingStore = create<ImagingStore>((set) => ({
     }
   })),
 
-  stopSession: (telescopeId) => set((state) => ({
-    sessions: {
-      ...state.sessions,
-      [telescopeId]: state.sessions[telescopeId]
-        ? { ...state.sessions[telescopeId], isActive: false }
-        : state.sessions[telescopeId]
+  stopSession: (telescopeId) => set((state) => {
+    const session = state.sessions[telescopeId]
+    if (!session) return state
+    return {
+      sessions: {
+        ...state.sessions,
+        [telescopeId]: { ...session, isActive: false }
+      }
     }
-  })),
+  }),
 
-  updateSession: (telescopeId, updates) => set((state) => ({
-    sessions: {
-      ...state.sessions,
-      [telescopeId]: state.sessions[telescopeId]
-        ? { ...state.sessions[telescopeId], ...updates }
-        : state.sessions[telescopeId]
+  updateSession: (telescopeId, updates) => set((state) => {
+    const session = state.sessions[telescopeId]
+    if (!session) return state
+    return {
+      sessions: {
+        ...state.sessions,
+        [telescopeId]: { ...session, ...updates }
+      }
     }
-  })),
+  }),
 
-  incrementFrameCount: (telescopeId) => set((state) => ({
-    sessions: {
-      ...state.sessions,
-      [telescopeId]: state.sessions[telescopeId]
-        ? { ...state.sessions[telescopeId], frameCount: state.sessions[telescopeId].frameCount + 1 }
-        : state.sessions[telescopeId]
+  incrementFrameCount: (telescopeId) => set((state) => {
+    const session = state.sessions[telescopeId]
+    if (!session) return state
+    return {
+      sessions: {
+        ...state.sessions,
+        [telescopeId]: { ...session, frameCount: session.frameCount + 1 }
+      }
     }
-  })),
+  }),
 
   // Image actions
   setProcessedImages: (processedImages) => set({ processedImages }),
