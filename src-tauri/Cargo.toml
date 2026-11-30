@@ -26,8 +26,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
 # Telescope protocol
-scopinator-seestar = "0.6.0"
-scopinator-types = "0.6"
+scopinator-seestar = "0.10.1"
+scopinator-types = "0.10.1"
 # IANA name of the host time zone, for setting the scope's clock at connect
 iana-time-zone = "0.1"
 
