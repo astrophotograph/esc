@@ -30,6 +30,17 @@ describe('allskyImageUrl', () => {
     expect(allskyImageUrl(settings({ cameraType: 'indi', hostname: '' }))).toBe('')
   })
 
+  it('trims spaces from the hostname and returns "" for a whitespace-only one', () => {
+    expect(allskyImageUrl(settings({ cameraType: 'teamallsky', hostname: ' allsky.local ' }))).toBe(
+      'http://allsky.local/current/tmp/image.jpg'
+    )
+    expect(allskyImageUrl(settings({ cameraType: 'indi', hostname: ' allsky.local ' }))).toBe(
+      'http://allsky.local/indi-allsky/latestimage'
+    )
+    expect(allskyImageUrl(settings({ cameraType: 'teamallsky', hostname: '   ' }))).toBe('')
+    expect(allskyImageUrl(settings({ cameraType: 'indi', hostname: '   ' }))).toBe('')
+  })
+
   it('returns the custom URL trimmed and ignores the hostname', () => {
     expect(
       allskyImageUrl(settings({ cameraType: 'custom', customUrl: '  http://cam/img.jpg  ', hostname: 'ignored.example' }))
@@ -76,5 +87,13 @@ describe('withCacheBust', () => {
 
   it('treats a URL ending in ? as already having a query', () => {
     expect(withCacheBust('http://cam/img.jpg?', 3)).toBe('http://cam/img.jpg?&_t=3')
+  })
+
+  it('inserts the token before the fragment when there is one and no query', () => {
+    expect(withCacheBust('http://cam/image.jpg#latest', 5)).toBe('http://cam/image.jpg?_t=5#latest')
+  })
+
+  it('inserts the token before the fragment when there is a query and a fragment', () => {
+    expect(withCacheBust('http://cam/image.jpg?w=800#latest', 5)).toBe('http://cam/image.jpg?w=800&_t=5#latest')
   })
 })

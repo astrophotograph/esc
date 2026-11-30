@@ -8,11 +8,12 @@ import type { AllskySettings } from '../stores/uiStore'
  * AllskyPanel (display) so the two can't drift.
  */
 export function allskyImageUrl(s: AllskySettings): string {
+  const host = s.hostname.trim()
   switch (s.cameraType) {
     case 'teamallsky':
-      return s.hostname ? `http://${s.hostname}/current/tmp/image.jpg` : ''
+      return host ? `http://${host}/current/tmp/image.jpg` : ''
     case 'indi':
-      return s.hostname ? `http://${s.hostname}/indi-allsky/latestimage` : ''
+      return host ? `http://${host}/indi-allsky/latestimage` : ''
     case 'custom':
       return s.customUrl.trim()
     default:
@@ -26,6 +27,9 @@ export function allskyImageUrl(s: AllskySettings): string {
  */
 export function withCacheBust(url: string, token: number | string): string {
   if (!url) return url
-  const sep = url.includes('?') ? '&' : '?'
-  return `${url}${sep}_t=${token}`
+  const hash = url.indexOf('#')
+  const base = hash === -1 ? url : url.slice(0, hash)
+  const tail = hash === -1 ? '' : url.slice(hash)
+  const sep = base.includes('?') ? '&' : '?'
+  return `${base}${sep}_t=${token}${tail}`
 }
