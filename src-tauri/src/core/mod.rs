@@ -1,0 +1,345 @@
+//! The command core: the one place a telescope command is implemented.
+//!
+//! The desktop app (`telescope::commands`, the `#[tauri::command]`
+//! functions) and the web server (`web::dispatch_command`) both call
+//! [`dispatch`]. A command is a name and a JSON payload; the payload is
+//! normalized ([`normalize_payload`]), read into that command's typed
+//! parameters, and handed to its handler.
+//!
+//! What differs between the two callers is where events go, which is the
+//! [`EventSink`] in the [`Ctx`]: the desktop emits to its window, the web
+//! server has nowhere to send them yet.
+
+pub mod motion;
+
+use std::sync::Arc;
+
+use scopinator_seestar::SeestarClient;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::state::{AppState, ConnectionStatus};
+
+/// Why a command did not run, or failed.
+///
+/// `code` is for programs, `message` for people. Codes: `invalid_params`
+/// (the payload is missing something or has the wrong type),
+/// `not_connected` (no such telescope, or it has no live connection),
+/// `device` (the command was sent and the link failed), `unknown_command`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CommandError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
+    pub fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new("invalid_params", message)
+    }
+    pub fn not_connected(message: impl Into<String>) -> Self {
+        Self::new("not_connected", message)
+    }
+    pub fn device(message: impl Into<String>) -> Self {
+        Self::new("device", message)
+    }
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+impl From<CommandError> for String {
+    fn from(e: CommandError) -> Self {
+        e.message
+    }
+}
+
+/// Where a command's events go.
+pub trait EventSink: Send + Sync {
+    fn emit(&self, name: &str, payload: Value);
+}
+
+/// Drops every event.
+pub struct NoEvents;
+
+impl EventSink for NoEvents {
+    fn emit(&self, _name: &str, _payload: Value) {}
+}
+
+/// Emits to the desktop app's window. A failure to emit is logged, and does
+/// not fail the command: by then the telescope has already acted on it.
+pub struct TauriEvents(pub tauri::AppHandle);
+
+impl EventSink for TauriEvents {
+    fn emit(&self, name: &str, payload: Value) {
+        if let Err(e) = crate::events::emit_event(&self.0, name, payload) {
+            tracing::warn!("{e}");
+        }
+    }
+}
+
+/// What a handler works with.
+pub struct Ctx<'a> {
+    pub state: &'a AppState,
+    pub events: &'a dyn EventSink,
+}
+
+/// Every command name [`dispatch`] handles.
+const COMMANDS: &[&str] = &["goto_target"];
+
+/// Every command name [`dispatch`] handles.
+pub fn command_names() -> &'static [&'static str] {
+    COMMANDS
+}
+
+/// Run a command.
+///
+/// The payload may have any of the shapes [`normalize_payload`] accepts.
+/// Nothing is sent to the telescope unless the payload reads cleanly into
+/// the command's parameters.
+pub async fn dispatch(ctx: &Ctx<'_>, name: &str, payload: Value) -> Result<Value, CommandError> {
+    let payload = normalize_payload(payload);
+    match name {
+        "goto_target" => motion::goto_target(ctx, params(name, &payload)?).await,
+        _ => Err(CommandError::new(
+            "unknown_command",
+            format!("Unknown command: {name}"),
+        )),
+    }
+}
+
+/// Read a normalized payload into a command's parameters. The error names
+/// the member that is missing or wrong.
+fn params<T: DeserializeOwned>(command: &str, payload: &Value) -> Result<T, CommandError> {
+    serde_path_to_error::deserialize(payload).map_err(|e| {
+        let path = e.path().to_string();
+        let inner = e.into_inner();
+        // A missing member is reported at the root ("."), and serde's own
+        // message already names it
+        if path == "." {
+            CommandError::invalid_params(format!("{command}: {inner}"))
+        } else {
+            CommandError::invalid_params(format!("{command}: {path}: {inner}"))
+        }
+    })
+}
+
+/// The live client of a connected telescope.
+pub(crate) fn client(
+    state: &AppState,
+    telescope_id: &str,
+) -> Result<Arc<SeestarClient>, CommandError> {
+    let telescopes = state.telescopes.read();
+    let telescope = telescopes.get(telescope_id).ok_or_else(|| {
+        CommandError::not_connected(format!("Telescope {telescope_id} not found"))
+    })?;
+    if !matches!(telescope.status, ConnectionStatus::Connected) {
+        return Err(CommandError::not_connected("Telescope not connected"));
+    }
+    telescope
+        .client
+        .clone()
+        .ok_or_else(|| CommandError::not_connected("No native client available"))
+}
+
+/// A device reply as the JSON both front ends have always returned: the
+/// scope's own refusal is `success: false`, not an error; a failed link is.
+pub(crate) fn response_to_json(
+    resp: Result<
+        scopinator_seestar::response::CommandResponse,
+        scopinator_seestar::error::SeestarError,
+    >,
+) -> Result<Value, CommandError> {
+    let resp = resp.map_err(|e| CommandError::device(format!("Command failed: {e}")))?;
+    if resp.is_success() {
+        Ok(serde_json::json!({
+            "success": true,
+            "response": resp.result,
+        }))
+    } else {
+        Ok(serde_json::json!({
+            "success": false,
+            "error": resp.error.unwrap_or_else(|| format!("Error code {}", resp.code)),
+        }))
+    }
+}
+
+/// Make a request body look the way the handlers read it.
+///
+/// The frontend calls every command with the argument shape of the Tauri
+/// command of the same name, and Tauri is forgiving in two ways a plain JSON
+/// reader is not: a struct argument arrives nested (`{telescopeId, params:
+/// {direction, ...}}`), and top-level names are camelCase on the wire but
+/// snake_case in Rust (`exposureMs` / `exposure_ms`). A handler that read
+/// the other spelling used to fall back to a default silently: every jog
+/// button sent "n", and set-focus sent position 0.
+///
+/// So: the members of an object-valued `params` are also made available at
+/// the top level, and every top-level member is reachable under both
+/// spellings. A member that is already present is never overwritten.
+pub fn normalize_payload(payload: Value) -> Value {
+    let Value::Object(mut map) = payload else {
+        return payload;
+    };
+    if let Some(Value::Object(inner)) = map.get("params").cloned() {
+        for (key, value) in inner {
+            map.entry(key).or_insert(value);
+        }
+    }
+    let aliases: Vec<(String, Value)> = map
+        .iter()
+        .flat_map(|(key, value)| {
+            [to_snake_case(key), to_camel_case(key)]
+                .into_iter()
+                .filter(move |alias| alias != key)
+                .map(move |alias| (alias, value.clone()))
+        })
+        .collect();
+    for (alias, value) in aliases {
+        map.entry(alias).or_insert(value);
+    }
+    Value::Object(map)
+}
+
+fn to_snake_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('_');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn to_camel_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut upper = false;
+    for c in name.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.push(c.to_ascii_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn nested_params_are_readable_at_the_top_level() {
+        // What the jog buttons send (TelescopeControlsOverlay).
+        let p = normalize_payload(json!({
+            "telescopeId": "t1",
+            "params": { "direction": "w", "speed": 1.0, "duration_sec": 5.0 }
+        }));
+        assert_eq!(p["direction"], "w");
+        assert_eq!(p["duration_sec"], 5.0);
+        assert_eq!(p["params"]["direction"], "w");
+    }
+
+    #[test]
+    fn top_level_names_are_readable_in_both_spellings() {
+        let p = normalize_payload(json!({ "telescopeId": "t1", "exposureMs": 2000 }));
+        assert_eq!(p["exposure_ms"], 2000);
+        assert_eq!(p["telescope_id"], "t1");
+
+        let p = normalize_payload(json!({ "target_name": "M31" }));
+        assert_eq!(p["targetName"], "M31");
+    }
+
+    #[test]
+    fn an_existing_member_is_never_overwritten() {
+        let p = normalize_payload(json!({
+            "direction": "n",
+            "params": { "direction": "s" },
+            "exposure_ms": 1, "exposureMs": 2
+        }));
+        assert_eq!(p["direction"], "n");
+        assert_eq!(p["exposure_ms"], 1);
+        assert_eq!(p["exposureMs"], 2);
+    }
+
+    #[test]
+    fn non_object_payloads_pass_through() {
+        assert_eq!(normalize_payload(json!(null)), json!(null));
+        assert_eq!(normalize_payload(json!({ "params": "x" }))["params"], "x");
+    }
+
+    /// The name list and the `match` in `dispatch` are two lists; this keeps
+    /// them the same. A listed name given an empty payload must get as far
+    /// as reading its parameters.
+    #[tokio::test]
+    async fn every_listed_command_is_dispatched() {
+        let state = AppState::default();
+        let ctx = Ctx {
+            state: &state,
+            events: &NoEvents,
+        };
+        for name in command_names() {
+            let err = dispatch(&ctx, name, json!({})).await.unwrap_err();
+            assert_ne!(err.code, "unknown_command", "{name}");
+        }
+        let err = dispatch(&ctx, "no_such_command", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "unknown_command");
+    }
+
+    #[tokio::test]
+    async fn a_bad_payload_names_what_is_wrong() {
+        let state = AppState::default();
+        let ctx = Ctx {
+            state: &state,
+            events: &NoEvents,
+        };
+        let err = dispatch(
+            &ctx,
+            "goto_target",
+            json!({ "telescopeId": "t1", "ra": 5.5 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_params");
+        assert!(err.message.contains("dec"), "{}", err.message);
+
+        let err = dispatch(
+            &ctx,
+            "goto_target",
+            json!({ "telescopeId": "t1", "ra": "five", "dec": 1.0 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_params");
+        assert!(err.message.contains("ra"), "{}", err.message);
+
+        // A complete payload gets past the parameters, to the lookup
+        let err = dispatch(
+            &ctx,
+            "goto_target",
+            json!({ "telescopeId": "t1", "ra": 5.5, "dec": 1.0 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "not_connected");
+    }
+}

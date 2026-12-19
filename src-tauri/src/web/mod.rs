@@ -22,6 +22,7 @@ use std::time::Duration;
 use tower_http::cors::CorsLayer;
 use tracing::info;
 
+use crate::core::normalize_payload;
 use crate::catalog::{catalog_get_object_types, catalog_get_solar_system, catalog_quick_search, catalog_search, CatalogSearchParams};
 use crate::planning;
 use crate::state::{AppState, ConnectionStatus, TelescopeConnection};
@@ -115,72 +116,6 @@ async fn command_handler(
     }
 }
 
-/// Make a request body look the way the handlers below read it.
-///
-/// The frontend calls every command with the argument shape of the Tauri
-/// command of the same name, and Tauri is forgiving in two ways these handlers
-/// are not: a struct argument arrives nested (`{telescopeId, params: {direction,
-/// ...}}`), and top-level names are camelCase on the wire but snake_case in
-/// Rust (`exposureMs` / `exposure_ms`). A handler that read the other spelling
-/// used to fall back to a default silently — every jog button sent "n", and
-/// set-focus sent position 0.
-///
-/// So: the members of an object-valued `params` are also made available at the
-/// top level, and every top-level member is reachable under both spellings.
-/// A member that is already present is never overwritten.
-fn normalize_payload(payload: serde_json::Value) -> serde_json::Value {
-    let serde_json::Value::Object(mut map) = payload else {
-        return payload;
-    };
-    if let Some(serde_json::Value::Object(inner)) = map.get("params").cloned() {
-        for (key, value) in inner {
-            map.entry(key).or_insert(value);
-        }
-    }
-    let aliases: Vec<(String, serde_json::Value)> = map
-        .iter()
-        .flat_map(|(key, value)| {
-            [to_snake_case(key), to_camel_case(key)]
-                .into_iter()
-                .filter(move |alias| alias != key)
-                .map(move |alias| (alias, value.clone()))
-        })
-        .collect();
-    for (alias, value) in aliases {
-        map.entry(alias).or_insert(value);
-    }
-    serde_json::Value::Object(map)
-}
-
-fn to_snake_case(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 4);
-    for c in name.chars() {
-        if c.is_ascii_uppercase() {
-            out.push('_');
-            out.push(c.to_ascii_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn to_camel_case(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut upper = false;
-    for c in name.chars() {
-        if c == '_' {
-            upper = true;
-        } else if upper {
-            out.push(c.to_ascii_uppercase());
-            upper = false;
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// A required numeric argument; never substitute a default for a value that
 /// moves hardware.
 fn required_f64(payload: &serde_json::Value, name: &str) -> Result<f64, String> {
@@ -255,6 +190,17 @@ async fn dispatch_command(
     if changes_telescope(command) {
         info!("Web API: {} {}", command, payload);
     }
+    // Commands that have moved to the core are implemented there, once,
+    // for this server and the desktop app alike
+    if crate::core::command_names().contains(&command) {
+        let ctx = crate::core::Ctx {
+            state,
+            events: &crate::core::NoEvents,
+        };
+        return crate::core::dispatch(&ctx, command, payload)
+            .await
+            .map_err(String::from);
+    }
     match command {
         // --- Telescope management ---
         "discover_telescopes" => cmd_discover(state).await,
@@ -263,7 +209,6 @@ async fn dispatch_command(
         "disconnect_telescope" => cmd_disconnect(state, &payload).await,
 
         // --- Mount ---
-        "goto_target" => cmd_goto_target(state, &payload).await,
         "park_telescope" => cmd_park(state, &payload).await,
         "telescope_move" => cmd_move(state, &payload).await,
         "telescope_stop_move" => cmd_stop_move(state, &payload).await,
@@ -582,23 +527,6 @@ async fn cmd_disconnect(state: &AppState, payload: &serde_json::Value) -> Result
     }
 
     Ok(serde_json::json!({ "success": true }))
-}
-
-async fn cmd_goto_target(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    // The frontend sends the Tauri shape `{telescopeId, params: {target_name, ra, dec}}`;
-    // a flat `{telescopeId, targetName, ra, dec}` is accepted too.
-    let args = payload.get("params").unwrap_or(payload);
-    let target_name = args.get("target_name").or_else(|| args.get("targetName"))
-        .and_then(|v| v.as_str()).unwrap_or("Unknown").to_string();
-    // Never default a missing coordinate: that would slew to RA 0h / Dec 0°.
-    let ra = args.get("ra").and_then(|v| v.as_f64())
-        .ok_or_else(|| "Missing ra (hours)".to_string())?;
-    let dec = args.get("dec").and_then(|v| v.as_f64())
-        .ok_or_else(|| "Missing dec (degrees)".to_string())?;
-
-    // scopinator 0.6.0: a goto is `iscope_start_view` in star mode; RA is in hours.
-    response_to_json(client.goto(&target_name, ra, dec).await)
 }
 
 async fn cmd_park(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -1038,46 +966,6 @@ mod tests {
         }
     }
     use serde_json::json;
-
-    #[test]
-    fn nested_params_are_readable_at_the_top_level() {
-        // What the jog buttons send (TelescopeControlsOverlay).
-        let p = normalize_payload(json!({
-            "telescopeId": "t1",
-            "params": { "direction": "w", "speed": 1.0, "duration_sec": 5.0 }
-        }));
-        assert_eq!(p["direction"], "w");
-        assert_eq!(p["duration_sec"], 5.0);
-        assert_eq!(p["params"]["direction"], "w");
-    }
-
-    #[test]
-    fn top_level_names_are_readable_in_both_spellings() {
-        let p = normalize_payload(json!({ "telescopeId": "t1", "exposureMs": 2000 }));
-        assert_eq!(p["exposure_ms"], 2000);
-        assert_eq!(p["telescope_id"], "t1");
-
-        let p = normalize_payload(json!({ "target_name": "M31" }));
-        assert_eq!(p["targetName"], "M31");
-    }
-
-    #[test]
-    fn an_existing_member_is_never_overwritten() {
-        let p = normalize_payload(json!({
-            "direction": "n",
-            "params": { "direction": "s" },
-            "exposure_ms": 1, "exposureMs": 2
-        }));
-        assert_eq!(p["direction"], "n");
-        assert_eq!(p["exposure_ms"], 1);
-        assert_eq!(p["exposureMs"], 2);
-    }
-
-    #[test]
-    fn non_object_payloads_pass_through() {
-        assert_eq!(normalize_payload(json!(null)), json!(null));
-        assert_eq!(normalize_payload(json!({ "params": "x" }))["params"], "x");
-    }
 
     #[tokio::test]
     async fn hardware_moving_commands_refuse_missing_arguments() {

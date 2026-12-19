@@ -410,24 +410,17 @@ pub async fn goto_target(
         params.dec
     );
 
-    let client = get_client(&state, &telescope_id)?;
-    // scopinator 0.6.0: a goto is `iscope_start_view` in star mode; RA is in hours.
-    let result = response_to_json(
-        client
-            .goto(&params.target_name, params.ra, params.dec)
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "goto",
-            "params": params,
-            "result": result,
-        }),
-    )?;
+    // The command itself lives in the core, shared with the web server
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "goto_target",
+        serde_json::json!({ "telescopeId": telescope_id, "params": params }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }

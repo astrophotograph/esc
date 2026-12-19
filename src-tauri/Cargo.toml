@@ -24,6 +24,8 @@ tauri = { version = "2.0", features = ["devtools"] }
 tauri-plugin-shell = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Names the member a command payload got wrong (axum already depends on it)
+serde_path_to_error = "0.1"
 tokio = { version = "1", features = ["full"] }
 # Telescope protocol
 scopinator-seestar = "0.10.1"
@@ -71,3 +73,7 @@ uuid = { version = "1.0", features = ["v4", "serde"] }
 
 # SSH tunneling (TODO: re-add when russh RC crypto deps stabilize)
 # russh = "0.60"
+
+[dev-dependencies]
+# `oneshot`, for driving the web router in tests
+tower = { version = "0.4", features = ["util"] }

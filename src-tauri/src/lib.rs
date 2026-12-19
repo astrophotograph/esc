@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod commands;
+pub mod core;
 pub mod database;
 pub mod events;
 pub mod imaging;

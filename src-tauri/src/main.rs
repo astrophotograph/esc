@@ -3,6 +3,7 @@
 
 mod catalog;
 mod commands;
+mod core;
 mod database;
 mod events;
 mod imaging;
