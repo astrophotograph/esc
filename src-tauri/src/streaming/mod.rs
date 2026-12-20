@@ -18,6 +18,8 @@ use tracing::{debug, error, info, warn};
 use crate::state::AppState;
 use crate::stretch::{stretch_raw_frame, StretchParams};
 
+pub mod frame;
+
 /// Per-telescope cache of the last successfully decoded snapshot JPEG. The live
 /// feed delivers only ~0.4 fps over a remote proxy while the UI polls ~2 Hz, so
 /// we reuse the last good frame between real frames instead of flickering to the
@@ -32,6 +34,7 @@ pub fn create_router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/stream/:telescope_id", get(stream_handler))
         .route("/snapshot/:telescope_id", get(snapshot_handler))
+        .route("/frame/:telescope_id", get(frame::frame_handler))
         .route("/test-pattern", get(test_pattern_handler))
         .route("/test-mjpeg", get(test_mjpeg_stream))
         .route("/health", get(health_check))

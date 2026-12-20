@@ -65,6 +65,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # State management
 parking_lot = "0.12"
+bytes = "1"
+# gzip for the linear frame endpoint
+flate2 = "1"
 
 # Platform directories (used by standalone web_server binary)
 dirs = "5"
@@ -83,3 +86,6 @@ uuid = { version = "1.0", features = ["v4", "serde"] }
 [dev-dependencies]
 # `oneshot`, for driving the web router in tests
 tower = { version = "0.4", features = ["util"] }
+# reading response bodies and half-float pixels in tests
+http-body-util = "0.1"
+half = "2"

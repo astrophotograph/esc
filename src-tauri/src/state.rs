@@ -18,6 +18,9 @@ pub struct AppState {
     /// The event bus: what commands emit and what telescopes send on their
     /// own (see `core::events`). The web server's `/events` reads it.
     pub bus: tokio::sync::broadcast::Sender<crate::core::events::BusEvent>,
+    /// The newest linear frame of each telescope, for `GET /frame/:id`
+    /// (see `streaming::frame`).
+    pub frames: Arc<crate::streaming::frame::FrameCache>,
 }
 
 impl Default for AppState {
@@ -28,6 +31,7 @@ impl Default for AppState {
             interop_pem: Default::default(),
             goto_errors: Default::default(),
             bus: crate::core::events::new_bus(),
+            frames: Default::default(),
         }
     }
 }
@@ -93,6 +97,7 @@ impl Clone for AppState {
             interop_pem: Arc::clone(&self.interop_pem),
             goto_errors: Arc::clone(&self.goto_errors),
             bus: self.bus.clone(),
+            frames: Arc::clone(&self.frames),
         }
     }
 }
