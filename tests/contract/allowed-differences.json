@@ -1,19 +1,6 @@
 {
-  "between_backends": [
-    {
-      "command": "get_telescope_status",
-      "case": "known_but_not_connected",
-      "difference": "tauri resolves with a status whose connected is false; web answers 400 'Telescope not connected'",
-      "consequence": "In the browser the poller's catch runs, so the store keeps the last status it had, connected: true included. See docs/bugs/status-shape-drift.md."
-    },
-    {
-      "command": "get_telescope_status",
-      "case": "unknown_telescope",
-      "difference": "both fail; the message is 'Telescope not found' on tauri and 'Telescope t1 not found' on web",
-      "consequence": "None known: the poller does not read the message."
-    }
-  ],
+  "between_backends": [],
   "frontend_reads_but_no_backend_sends": {
-    "get_telescope_status": ["alt", "az", "tracking", "slewing", "parked", "gainMode"]
+    "get_telescope_status": []
   }
 }

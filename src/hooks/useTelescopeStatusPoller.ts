@@ -15,10 +15,6 @@ interface RawTelescopeStatus {
   connected?: boolean
   ra?: number
   dec?: number
-  alt?: number
-  az?: number
-  tracking?: boolean
-  slewing?: boolean
   parked?: boolean
   focusPosition?: number
   gain?: number
@@ -82,10 +78,9 @@ const isManuallyMoving = useUIStore((s) => s.isManuallyMoving)
           connected: result.connected,
           ra: result.ra,
           dec: result.dec,
-          alt: result.alt,
-          az: result.az,
-          tracking: result.tracking,
-          slewing: result.slewing,
+          // The store's older names for the same two facts
+          tracking: result.isTracking,
+          slewing: result.isGoto,
           parked: result.parked,
           focuserPosition: result.focusPosition,
           gain: result.gain,

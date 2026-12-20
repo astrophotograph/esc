@@ -15,6 +15,9 @@ interface GotoProgressOverlayProps {
   onCancel?: () => void
 }
 
+/** How long after a goto starts a "not slewing" status is ignored. */
+export const GOTO_SETTLE_MS = 5000
+
 export function GotoProgressOverlay({
   targetName,
   targetRa,
@@ -34,9 +37,17 @@ export function GotoProgressOverlay({
   const currentStatus = getCurrentStatus()
   const isSlewing = currentStatus?.slewing
 
+  // A status read just before the mount starts to move still says "not
+  // slewing"; for this long after the overlay appears that is not believed.
+  const [settling, setSettling] = useState(true)
+  useEffect(() => {
+    const timer = setTimeout(() => setSettling(false), GOTO_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [])
+
   // Calculate progress based on distance remaining
   useEffect(() => {
-    if (!isSlewing && status === 'slewing') {
+    if (!isSlewing && !settling && status === 'slewing') {
       // Slewing has stopped
       setProgress(100)
       setStatus('complete')
@@ -70,7 +81,7 @@ export function GotoProgressOverlay({
       const progressPercent = Math.min(100, ((totalDistance - remainingDistance) / totalDistance) * 100)
       setProgress(Math.max(0, progressPercent))
     }
-  }, [currentStatus?.ra, currentStatus?.dec, targetRa, targetDec, startRa, startDec, isSlewing, status, onComplete])
+  }, [currentStatus?.ra, currentStatus?.dec, targetRa, targetDec, startRa, startDec, isSlewing, settling, status, onComplete])
 
   // Auto-dismiss after completion
   useEffect(() => {

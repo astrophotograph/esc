@@ -1,70 +1,66 @@
-# Status shape drift: fields the frontend reads and never gets
+# Status shape drift: fields the frontend read and never got
 
-Found while recording the contract corpus (`tests/contract/`). Nothing here
-is fixed; the tests pin the behaviour described so a fix shows up as a change
-to the corpus.
+Found while recording the contract corpus (`tests/contract/`), and fixed
+since. This is the record of what was wrong and what was done.
 
-## 1. Six status fields are never sent
+## 1. Six status fields were never sent
 
-The status poller (`src/hooks/useTelescopeStatusPoller.ts`) copies these from
-the answer to `get_telescope_status` into the store. No backend sends them:
-`TelescopeStatus` in `src-tauri/src/telescope/status.rs` has no such fields,
-and both backends build their answer from it.
+The status poller (`src/hooks/useTelescopeStatusPoller.ts`) copied `alt`,
+`az`, `tracking`, `slewing`, `parked` and `gainMode` from the answer to
+`get_telescope_status` into the store. No backend sent them, and the
+`telescope:status` event that was also meant to carry them has no emitter
+(`emit_telescope_status` in `src-tauri/src/events.rs` has no caller), so in
+the store they were always `undefined`.
 
-| Field the poller reads | Sent by web | Sent by desktop | What the backend sends instead |
-| ---------------------- | ----------- | --------------- | ------------------------------ |
-| `alt`                  | no          | no              | nothing                        |
-| `az`                   | no          | no              | nothing                        |
-| `tracking`             | no          | no              | `isTracking`                   |
-| `slewing`              | no          | no              | `isGoto`                       |
-| `parked`               | no          | no              | nothing                        |
-| `gainMode`             | no          | no              | nothing                        |
+What followed:
 
-The same six were also meant to arrive in the `telescope:status` event
-(`src/services/tauriEvents.ts`), but nothing in the backend emits that event:
-`emit_telescope_status` in `src-tauri/src/events.rs` has no caller. So in the
-store they are always `undefined`.
-
-What depends on them:
-
-- `src/components/GotoProgressOverlay.tsx` reads `slewing`. Because it is
-  never true, the overlay's first effect takes "slewing has stopped", sets
-  the progress to 100 and calls `onComplete` as soon as it is shown. The
-  progress calculation below it is never reached.
+- `src/components/GotoProgressOverlay.tsx` reads `slewing`. Starting a goto
+  sets it to true in the store, and the next status poll, at most two
+  seconds later, overwrote it with `undefined`: the overlay then took the
+  slew to be over and closed itself.
 - `src/components/TelescopeHeader.tsx` shows `AUTO` for the gain when
-  `gainMode` is `auto` and there is no gain value. It shows `--` instead.
-- `alt`, `az`, `tracking` and `parked` are stored (`src/hooks/useTelescope.ts`
-  copies them too) and no component was found that shows them.
+  `gainMode` is `auto` and there is no gain value. It showed `--`.
 
-Every field the backend does send is read by the poller.
+What was done:
+
+| Field       | Now                                                                                                |
+| ----------- | -------------------------------------------------------------------------------------------------- |
+| `slewing`   | the poller fills it from `isGoto`                                                                  |
+| `tracking`  | the poller fills it from `isTracking`                                                              |
+| `parked`    | sent by the backend: the view state is `Parked` or `Parking`                                       |
+| `gainMode`  | sent by the backend: `manual` with a gain; `auto` with none and `manual_exp` false; otherwise null |
+| `alt`, `az` | no longer read. Nothing sends them and nothing shows them.                                         |
+
+The overlay also ignores a "not slewing" status for the first five seconds:
+a status read just before the mount starts to move would otherwise close it.
 
 ## 2. A telescope that is known but not connected
 
-| Backend | Answer                                                                                |
-| ------- | ------------------------------------------------------------------------------------- |
-| desktop | resolves with a status whose `connected` is `false`                                   |
-| web     | HTTP 400, `{ "success": false, "error": "Telescope not connected", "code": "error" }` |
+The desktop answered with a status whose `connected` is `false`; the web
+server answered HTTP 400 `Telescope not connected`. The poller sets
+`connected` only from an answer, so in the browser a telescope that dropped
+off kept showing as connected, with its last temperature, battery and
+position.
 
-The poller sets `connected` only from an answer. In the browser the request
-fails, the poller's `catch` runs and only slows the polling down, so the
-store keeps the last status it had: a telescope that dropped off still shows
-as connected, with its last temperature, battery and position.
+Both backends now call one function, `telescope_status` in
+`src-tauri/src/telescope/status.rs`, and answer `connected: false`. The web
+server also gained the desktop's probe: a telescope marked disconnected that
+still has a client is asked for its view state once, and marked connected
+again if it answers.
 
-The desktop command also tries one `get_view_state` on a telescope marked
-disconnected that still has a client, and marks it connected again if that
-works. The web path has no such step. (The web server has its own reconnect
-handling elsewhere; whether the two add up to the same behaviour was not
-checked.)
+One difference is kept on purpose. When every status command fails, the
+desktop marks the telescope disconnected; the web server answers
+`connected: false` and leaves the entry alone, because its streams refuse a
+telescope marked disconnected and nothing may be polling the status to bring
+it back. That branch has no test: the mock telescope cannot go silent.
 
 ## 3. An unknown telescope
 
-Both fail, with different words: `Telescope not found` on the desktop,
-`Telescope t1 not found` on the web. The poller ignores the message.
+Both fail, and now with the same words, `Telescope not found`.
 
 ## Where this is pinned
 
 - `tests/contract/get_telescope_status.json`: the recorded answers.
-- `tests/contract/allowed-differences.json`: items 2 and 3 as allowed
-  differences between the backends, and the six fields of item 1.
+- `tests/contract/allowed-differences.json`: empty now.
 - `src-tauri/tests/contract_test.rs` and
   `src/hooks/__tests__/statusContract.test.ts`: the checks.

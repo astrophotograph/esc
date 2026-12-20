@@ -38,6 +38,11 @@ pub struct TelescopeStatus {
     /// live-view test pattern and "Start Live View" CTA off this.
     pub stage: Option<String>,
     pub gain: Option<i32>,
+    /// "manual" when the telescope reports a gain, "auto" when it reports
+    /// none and says the exposure is not manual; otherwise unknown.
+    pub gain_mode: Option<String>,
+    /// The mount is parked or parking (the view state says so).
+    pub parked: Option<bool>,
     pub focus_position: Option<i32>,
     pub stacked_frame: Option<i32>,
     pub target_name: Option<String>,
@@ -46,41 +51,50 @@ pub struct TelescopeStatus {
     pub balance_sensor: Option<BalanceSensorData>,
 }
 
+/// What to do with the telescope's entry when every status command fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnDeadLink {
+    /// Mark it disconnected; the next status request probes it and marks it
+    /// connected again when it answers. What the desktop has always done.
+    MarkDisconnected,
+    /// Leave the entry alone. The web server's streams refuse a telescope
+    /// marked disconnected, and nothing may be polling the status to bring
+    /// it back (a page that only shows the picture, say).
+    Leave,
+}
+
+/// A status that says only "not connected".
+pub fn disconnected_status() -> TelescopeStatus {
+    parse_status_from_results(false, None, None, None)
+}
+
 /// Get current telescope status
 #[tauri::command]
 pub async fn get_telescope_status(
     state: State<'_, AppState>,
     telescope_id: String,
 ) -> Result<TelescopeStatus, String> {
-    let disconnected_status = TelescopeStatus {
-        connected: false,
-        battery_percent: None,
-        temperature_c: None,
-        humidity_percent: None,
-        dew_heater_power: None,
-        ra: None,
-        dec: None,
-        is_goto: None,
-        goto_error: None,
-        is_tracking: None,
-        mount_type: None,
-        view_state: None,
-        stage: None,
-        gain: None,
-        focus_position: None,
-        stacked_frame: None,
-        target_name: None,
-        free_mb: None,
-        total_mb: None,
-        balance_sensor: None,
-    };
+    telescope_status(&state, &telescope_id, OnDeadLink::MarkDisconnected).await
+}
+
+/// The status of a telescope, for the desktop command and the web server
+/// alike, so the two cannot answer differently.
+///
+/// A telescope that is known and not connected is not an error: the answer
+/// is a status whose `connected` is false. Only an unknown telescope fails.
+pub async fn telescope_status(
+    state: &AppState,
+    telescope_id: &str,
+    on_dead_link: OnDeadLink,
+) -> Result<TelescopeStatus, String> {
+    let disconnected_status = disconnected_status();
 
     // Extract connection state inside a scoped block so the read guard is
     // dropped before any await points (required for Send futures).
     let (is_connected, maybe_client) = {
         let telescopes = state.telescopes.read();
         let telescope = telescopes
-            .get(&telescope_id)
+            .get(telescope_id)
             .ok_or_else(|| "Telescope not found".to_string())?;
         let is_connected = matches!(telescope.status, crate::state::ConnectionStatus::Connected);
         (is_connected, telescope.client.clone())
@@ -99,7 +113,7 @@ pub async fn get_telescope_status(
                 Ok(_) => {
                     // Scopinator has reconnected — promote back to Connected
                     let mut tw = state.telescopes.write();
-                    if let Some(t) = tw.get_mut(&telescope_id) {
+                    if let Some(t) = tw.get_mut(telescope_id) {
                         t.status = crate::state::ConnectionStatus::Connected;
                     }
                     c
@@ -126,14 +140,16 @@ pub async fn get_telescope_status(
             .map(|e| e.to_string())
             .unwrap_or_else(|| "unknown error".to_string());
         error!(
-            "All status commands failed for telescope {} ({}), marking disconnected",
+            "All status commands failed for telescope {} ({})",
             telescope_id, first_err
         );
-        let mut telescopes = state.telescopes.write();
-        if let Some(t) = telescopes.get_mut(&telescope_id) {
-            t.status = crate::state::ConnectionStatus::Disconnected;
-            // Keep the client — scopinator will self-reconnect on its own.
-            // The probe in the next poll will detect when it's back.
+        if on_dead_link == OnDeadLink::MarkDisconnected {
+            let mut telescopes = state.telescopes.write();
+            if let Some(t) = telescopes.get_mut(telescope_id) {
+                t.status = crate::state::ConnectionStatus::Disconnected;
+                // Keep the client — scopinator will self-reconnect on its own.
+                // The probe in the next poll will detect when it's back.
+            }
         }
         return Ok(disconnected_status);
     }
@@ -192,7 +208,7 @@ pub async fn get_telescope_status(
         coord_val.as_ref(),
         view_val.as_ref(),
     );
-    status.goto_error = state.goto_errors.read().get(&telescope_id).cloned();
+    status.goto_error = state.goto_errors.read().get(telescope_id).cloned();
     Ok(status)
 }
 
@@ -227,6 +243,8 @@ pub fn parse_status_from_results(
         view_state: None,
         stage: None,
         gain: None,
+        gain_mode: None,
+        parked: None,
         focus_position: None,
         stacked_frame: None,
         target_name: None,
@@ -234,6 +252,9 @@ pub fn parse_status_from_results(
         total_mb: None,
         balance_sensor: None,
     };
+
+    // The telescope says the exposure is not manual.
+    let mut auto_exposure = false;
 
     // GetDeviceState
     if let Some(result_val) = device_result {
@@ -267,6 +288,9 @@ pub fn parse_status_from_results(
                 }
                 if let Some(setting) = &device_state.setting {
                     status.gain = setting.get("gain").and_then(|v| v.as_i64()).map(|v| v as i32);
+                    if setting.get("manual_exp").and_then(|v| v.as_bool()) == Some(false) {
+                        auto_exposure = true;
+                    }
                 }
             }
             Err(e) => {
@@ -304,6 +328,10 @@ pub fn parse_status_from_results(
                 .get("state")
                 .and_then(|v| v.as_str())
                 .map(|s| goto_stage || s == "SlewComplete" || s.contains("Goto"));
+            status.parked = status
+                .view_state
+                .as_deref()
+                .map(|s| matches!(s, "Parked" | "Parking"));
             status.target_name = view_val
                 .get("target_name")
                 .and_then(|v| v.as_str())
@@ -322,6 +350,14 @@ pub fn parse_status_from_results(
             }
         }
     }
+
+    status.gain_mode = if status.gain.is_some() {
+        Some("manual".to_string())
+    } else if auto_exposure {
+        Some("auto".to_string())
+    } else {
+        None
+    };
 
     // The scope is idle whenever the view isn't actively "working". Crucially,
     // the Seestar leaves a *stale* `stage` set after a view is cancelled (e.g.
@@ -350,6 +386,53 @@ mod tests {
         assert!(status.dec.is_none());
         assert!(status.mount_type.is_none());
         assert!(status.focus_position.is_none());
+    }
+
+    #[test]
+    fn the_gain_mode_is_manual_with_a_gain_and_auto_without_one() {
+        let manual = json!({ "setting": { "gain": 80, "manual_exp": false } });
+        let auto = json!({ "setting": { "manual_exp": false } });
+        let unknown = json!({ "setting": { "manual_exp": true } });
+        let mode = |device: &serde_json::Value| {
+            parse_status_from_results(true, Some(device), None, None).gain_mode
+        };
+
+        assert_eq!(mode(&manual).as_deref(), Some("manual"));
+        assert_eq!(mode(&auto).as_deref(), Some("auto"));
+        assert_eq!(mode(&unknown), None);
+        assert_eq!(parse_status_from_results(true, None, None, None).gain_mode, None);
+
+        // A gain that only the view reports counts as well.
+        let view = json!({ "View": { "state": "working", "gain": 120 } });
+        let status = parse_status_from_results(true, Some(&auto), None, Some(&view));
+        assert_eq!(status.gain_mode.as_deref(), Some("manual"));
+    }
+
+    #[test]
+    fn parked_follows_the_view_state() {
+        let parked = |state: &str| {
+            let view = json!({ "View": { "state": state } });
+            parse_status_from_results(true, None, None, Some(&view)).parked
+        };
+
+        assert_eq!(parked("Parked"), Some(true));
+        assert_eq!(parked("Parking"), Some(true));
+        assert_eq!(parked("working"), Some(false));
+        assert_eq!(parked("cancel"), Some(false));
+        // No view, no claim either way.
+        assert_eq!(parse_status_from_results(true, None, None, None).parked, None);
+    }
+
+    #[test]
+    fn a_disconnected_status_says_only_that() {
+        let status = serde_json::to_value(disconnected_status()).unwrap();
+        for (field, value) in status.as_object().unwrap() {
+            if field == "connected" {
+                assert_eq!(value, &json!(false));
+            } else {
+                assert!(value.is_null(), "{field} should be null, is {value}");
+            }
+        }
     }
 
     #[test]

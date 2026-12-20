@@ -189,9 +189,9 @@ async fn get_telescope_status_answers_as_recorded() {
     );
 }
 
-/// The status fields the frontend reads and no backend sends, as listed in
-/// the allow-list, must really be absent from every recorded status; and the
-/// list of fields the backend sends is the same for every connected case.
+/// Any status field listed as read by the frontend and sent by no backend
+/// must really be absent from every recorded status; and every recorded
+/// status, connected or not, has the same fields.
 #[test]
 fn recorded_status_fields_match_the_documented_gap() {
     let corpus = read_json("get_telescope_status.json");
@@ -202,7 +202,6 @@ fn recorded_status_fields_match_the_documented_gap() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert!(!missing.is_empty());
 
     let mut key_sets = BTreeSet::new();
     for case in corpus["cases"].as_array().unwrap() {

@@ -102,6 +102,11 @@ describe('get_telescope_status contract', () => {
       | Record<string, unknown>
       | undefined
     expect(stored?.connected).toBe(status.connected)
+    // The store's older names carry the backend's facts.
+    expect(stored?.slewing).toBe(status.isGoto)
+    expect(stored?.tracking).toBe(status.isTracking)
+    expect(stored?.parked).toBe(status.parked)
+    expect(stored?.gainMode).toBe(status.gainMode)
     for (const field of missing) expect(stored?.[field]).toBeUndefined()
   })
 

@@ -24,13 +24,11 @@ interface TelescopeDiscoveryResult {
 
 interface TelescopeStatusResult {
   connected: boolean
-  tracking?: boolean
-  slewing?: boolean
+  isTracking?: boolean
+  isGoto?: boolean
   parked?: boolean
   ra?: number
   dec?: number
-  alt?: number
-  az?: number
 }
 
 /**
@@ -210,10 +208,8 @@ export function useTelescope() {
       const status: TelescopeStatus = {
         ra: result.ra,
         dec: result.dec,
-        alt: result.alt,
-        az: result.az,
-        tracking: result.tracking,
-        slewing: result.slewing,
+        tracking: result.isTracking,
+        slewing: result.isGoto,
         parked: result.parked,
       }
 

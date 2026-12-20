@@ -16,7 +16,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use scopinator_seestar::command::Command;
 use scopinator_seestar::SeestarClient;
 use std::sync::Arc;
 use std::time::Duration;
@@ -411,36 +410,13 @@ async fn cmd_save_image(state: &AppState, payload: &serde_json::Value) -> Result
 }
 
 async fn cmd_get_status(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use crate::telescope::status::{telescope_status, OnDeadLink};
+
     let telescope_id = tid(payload)?;
-    let client = get_client(state, &telescope_id)?;
-
-    let (device_result, coord_result, view_result) = tokio::join!(
-        client.send_command(Command::GetDeviceState),
-        client.send_command(Command::ScopeGetEquCoord),
-        client.send_command(Command::GetViewState),
-    );
-
-    // Delegate to the shared mapper so the web and desktop status paths can't
-    // drift apart. (This previously had its own partial copy that omitted
-    // `stage`, `mountType`, storage, etc.) The view payload is only trusted on a
-    // success code, matching the Tauri path.
-    let device_val = device_result.ok().and_then(|resp| resp.result);
-    let coord_val = coord_result.ok().and_then(|resp| resp.result);
-    let view_val = view_result
-        .ok()
-        .filter(|resp| resp.is_success())
-        .and_then(|resp| resp.result);
-
-    let status = crate::telescope::status::parse_status_from_results(
-        true,
-        device_val.as_ref(),
-        coord_val.as_ref(),
-        view_val.as_ref(),
-    );
-
-    let mut status = status;
-    status.goto_error = state.goto_errors.read().get(&telescope_id).cloned();
-
+    // The same function as the desktop command. A telescope that is known
+    // and not connected is answered with `connected: false`, not an error:
+    // the frontend only learns the connection state from an answer.
+    let status = telescope_status(state, &telescope_id, OnDeadLink::Leave).await?;
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
