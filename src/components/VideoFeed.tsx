@@ -1,8 +1,10 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { StretchCanvas } from 'stretchinator/react'
 import { useTelescopeStore } from '@/stores/telescopeStore'
 import { VideoOverlays, defaultOverlaySettings, type OverlaySettings } from './VideoOverlays'
 import { RandomTestPattern } from './RandomTestPattern'
 import { runtime } from '../services/api'
+import { stretchesFor, useLiveView, viewForFrame } from '../hooks/useLiveView'
 
 const SNAPSHOT_POLL_MS = 500
 
@@ -74,6 +76,27 @@ export function VideoFeed({
   // first status poll lands. We show the test pattern and skip frame polling.
   const isIdle = streamStatus?.stage == null || streamStatus.stage === 'Idle'
 
+  // The linear frame and the view it is shown through. When there is one and
+  // WebGL2 works, the picture is drawn here in the browser; otherwise the
+  // snapshots below, stretched on the server, are shown as before.
+  const live = useLiveView(activeTelescopeId, isConnected && !isIdle)
+  const [canvasError, setCanvasError] = useState<string | null>(null)
+  const liveFrame = canvasError ? null : live.frame
+  const showCanvas = liveFrame !== null
+  const shownView = useMemo(
+    () => (liveFrame ? viewForFrame(live.view, liveFrame) : null),
+    [live.view, liveFrame]
+  )
+  const stretches = useMemo(
+    () => (liveFrame ? stretchesFor(live.view, liveFrame) : undefined),
+    [live.view, liveFrame]
+  )
+  const frameWidth = liveFrame?.payload.width
+  const frameHeight = liveFrame?.payload.height
+  useEffect(() => {
+    if (frameWidth && frameHeight) setImageAspectRatio(frameWidth / frameHeight)
+  }, [frameWidth, frameHeight])
+
   // Poll-based frame fetcher — keeps last frame visible while loading next
   const fetchFrame = useCallback(async (tid: string) => {
     const url = runtime.isTauri
@@ -123,6 +146,13 @@ export function VideoFeed({
       return
     }
 
+    // The canvas has the picture: no snapshots needed
+    if (showCanvas) {
+      pollActiveRef.current = false
+      setError(null)
+      return
+    }
+
     setError(null)
     pollActiveRef.current = true
     consecutiveErrorsRef.current = 0
@@ -144,7 +174,7 @@ export function VideoFeed({
       pollActiveRef.current = false
       clearTimeout(timeoutId)
     }
-  }, [activeTelescopeId, isConnected, isConnecting, isIdle, fetchFrame])
+  }, [activeTelescopeId, isConnected, isConnecting, isIdle, showCanvas, fetchFrame])
 
   // Clean up blob URL on unmount
   useEffect(() => {
@@ -200,7 +230,7 @@ export function VideoFeed({
     )
   }
 
-  if (error && !frameUrl) {
+  if (error && !frameUrl && !showCanvas) {
     return (
       <div className={`flex items-center justify-center bg-gray-900 rounded-lg ${className}`}>
         <div className="text-center text-red-400">
@@ -344,8 +374,29 @@ export function VideoFeed({
         />
       ) : (
         <>
+          {/* The linear frame, stretched here through the telescope's view */}
+          {liveFrame && shownView && (
+            <StretchCanvas
+              view={shownView}
+              planes={liveFrame.planes}
+              stretches={stretches}
+              onError={(message) => {
+                console.warn(`Live canvas unavailable, showing snapshots: ${message}`)
+                setCanvasError(message)
+              }}
+              style={{
+                width: '100%',
+                height: '100%',
+                transform: `scale(${zoom}) rotate(${rotation}deg) translate(${panPosition.x}px, ${panPosition.y}px)`,
+                transformOrigin: 'center center',
+                transition: isDragging ? 'none' : 'transform 0.1s ease-out',
+                userSelect: 'none'
+              }}
+            />
+          )}
+
           {/* Video feed — poll-based snapshots keep last frame visible */}
-          {frameUrl && (
+          {!showCanvas && frameUrl && (
             <img
               ref={imgRef}
               src={frameUrl}
@@ -365,7 +416,7 @@ export function VideoFeed({
           )}
 
           {/* Loading state before first frame */}
-          {!frameUrl && (
+          {!frameUrl && !showCanvas && (
             <div className="text-center text-gray-400">
               <div className="animate-spin w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full mx-auto mb-4" />
               <p className="text-sm">Waiting for first frame...</p>
@@ -405,9 +456,9 @@ export function VideoFeed({
 
       {/* Status indicator */}
       <div className="absolute top-4 right-4 flex items-center gap-2 bg-black/50 px-3 py-2 rounded-lg">
-        <div className={`w-2 h-2 rounded-full ${isIdle ? 'bg-yellow-500' : isStreaming ? 'bg-green-500 animate-pulse' : 'bg-gray-500'}`} />
+        <div className={`w-2 h-2 rounded-full ${isIdle ? 'bg-yellow-500' : isStreaming || showCanvas ? 'bg-green-500 animate-pulse' : 'bg-gray-500'}`} />
         <span className="text-white text-sm font-medium">
-          {isIdle ? 'IDLE' : isStreaming ? 'LIVE' : 'CONNECTING...'}
+          {isIdle ? 'IDLE' : isStreaming || showCanvas ? 'LIVE' : 'CONNECTING...'}
         </span>
         {error && <span className="text-yellow-400 text-xs ml-1">({error})</span>}
       </div>

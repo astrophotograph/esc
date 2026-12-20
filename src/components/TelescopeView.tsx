@@ -18,6 +18,7 @@ import { AllskyPanel } from './AllskyPanel'
 import { AllskyImage } from './AllskyImage'
 import { TelescopeStatusOverlay } from './TelescopeStatusOverlay'
 import { TelescopeControlsOverlay } from './TelescopeControlsOverlay'
+import { LiveViewControls } from './LiveViewControls'
 import { useTelescopeStore } from '../stores/telescopeStore'
 import { useUIStore } from '../stores/uiStore'
 import { useImaging } from '../hooks'
@@ -29,6 +30,7 @@ export function TelescopeView() {
   const [zoom, setZoom] = useState(1)
   const [rotation, setRotation] = useState(0)
   const [panPosition, setPanPosition] = useState({ x: 0, y: 0 })
+  const [curvesOpen, setCurvesOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const [sidebarOpen, setSidebarOpen] = useState(
@@ -170,7 +172,14 @@ export function TelescopeView() {
               >
                 <RotateCw className="h-4 w-4" />
               </Button>
-              <Button variant="ghost" size="icon" className="rounded-none h-9 w-9" title="Enhance">
+              <Button
+                variant={curvesOpen ? 'secondary' : 'ghost'}
+                size="icon"
+                className="rounded-none h-9 w-9"
+                title="Stretch and curves"
+                aria-pressed={curvesOpen}
+                onClick={() => setCurvesOpen((open) => !open)}
+              >
                 <Sparkles className="h-4 w-4" />
               </Button>
               <Button
@@ -194,6 +203,15 @@ export function TelescopeView() {
           {sidebarOpen ? <ChevronLeft className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
         </button>
       </div>
+
+      {/* Stretch and curves for the live picture */}
+      {curvesOpen && viewMode === 'telescope' && currentTelescopeId && (
+        <LiveViewControls
+          telescopeId={currentTelescopeId}
+          onClose={() => setCurvesOpen(false)}
+          className="absolute left-16 top-4 z-20 w-72 max-h-[calc(100%-2rem)]"
+        />
+      )}
 
       {/* Main Video Area */}
       <div className="w-full h-full flex items-center justify-center">

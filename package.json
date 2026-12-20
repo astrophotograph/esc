@@ -48,6 +48,7 @@
     "react-dom": "^18.3.1",
     "recharts": "^3.8.1",
     "sonner": "^1.3.0",
+    "stretchinator": "git+https://code.middlefork.org/astrophotograph/stretchinator#a403e95e6573e9bf372eec3eeb9455f4ca97c994",
     "tailwind-merge": "^2.2.0",
     "zod": "^3.23.8",
     "zustand": "^4.5.0"
