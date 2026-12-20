@@ -2,7 +2,7 @@ use crate::database::Database;
 use crate::events::{emit_event, event_names};
 use crate::state::AppState;
 use scopinator_seestar::command::params::*;
-use scopinator_seestar::command::{Command, ImagingCommand};
+use scopinator_seestar::command::Command;
 use scopinator_seestar::SeestarClient;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -651,62 +651,16 @@ pub async fn imaging_start(
         params.gain
     );
 
-    let client = get_client(&state, &telescope_id)?;
-
-    // Refuse to start imaging if the mount is parked — IscopeStartView on a
-    // parked scope either errors or starts slewing unexpectedly.
-    let view_state = client
-        .send_command(Command::GetViewState)
-        .await
-        .ok()
-        .and_then(|r| r.result)
-        .and_then(|v| {
-            v.get("View")
-                .or_else(|| v.get("view"))
-                .and_then(|view| view.get("state"))
-                .and_then(|s| s.as_str())
-                .map(str::to_owned)
-        });
-    if matches!(view_state.as_deref(), Some("Parked") | Some("Parking")) {
-        return Err("Cannot start imaging: telescope is parked".to_string());
-    }
-
-    // A view that is already running (a stack, most importantly) is left
-    // alone: starting a view again would end it. Only the stream is armed.
-    if let Some(stage) = crate::telescope::fetch_running_view_stage(&client).await {
-        if let Err(e) = client.begin_streaming().await {
-            tracing::warn!("imaging_start: begin_streaming failed for running view: {}", e);
-        }
-        return Ok(serde_json::json!({ "success": true, "already_running": stage }).to_string());
-    }
-
-    let result = response_to_json(
-        client
-            .send_command(Command::IscopeStartView(StartViewParams {
-                mode: Some(ViewMode::Star),
-                target_name: params.target_name.clone(),
-                target_ra_dec: None,
-                target_type: None,
-                lp_filter: None,
-            }))
-            .await,
-    )?;
-
-    // Arm the live frame stream on the imaging port (4800). In star mode the
-    // scope only pushes preview frames once begin_streaming has been sent.
-    if let Err(e) = client.begin_streaming().await {
-        tracing::warn!("imaging_start: begin_streaming failed after start view: {}", e);
-    }
-
-    emit_event(
-        &app,
-        event_names::IMAGING_STARTED,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "params": params,
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "imaging_start",
+        serde_json::json!({ "telescopeId": telescope_id, "params": params }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -720,24 +674,16 @@ pub async fn imaging_stop(
 ) -> Result<String, String> {
     tracing::info!("Stop imaging for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client
-            // No stage = stop the whole view. Stopping only the Stack stage
-            // leaves the view working, and the scope then refuses a view plan
-            // with 268.
-            .send_command(Command::IscopeStopView(None))
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::IMAGING_STOPPED,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "imaging_stop",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -847,10 +793,18 @@ pub async fn telescope_start_recording(
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Start recording for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    client.begin_streaming().await.map_err(|e| e.to_string())?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_start_recording",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
-    Ok(serde_json::json!({ "success": true }))
+    Ok(result)
 }
 
 /// Stop recording video
@@ -861,10 +815,18 @@ pub async fn telescope_stop_recording(
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Stop recording for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    client.send_imaging(ImagingCommand::StopStreaming).await.map_err(|e| e.to_string())?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_stop_recording",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
-    Ok(serde_json::json!({ "success": true }))
+    Ok(result)
 }
 
 /// Run plate solving on current image
@@ -875,8 +837,16 @@ pub async fn telescope_plate_solve(
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Plate solve for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(client.send_command(Command::StartSolve).await)?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_plate_solve",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(result)
 }
@@ -905,24 +875,16 @@ pub async fn telescope_start_stack(
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Start stacking for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client
-            .send_command(Command::IscopeStartStack(
-                restart.map(|r| StartStackParams { restart: Some(r) }),
-            ))
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::IMAGING_STARTED,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "type": "stacking",
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_start_stack",
+        serde_json::json!({ "telescopeId": telescope_id, "restart": restart }),
+    )
+    .await?;
 
     Ok(result)
 }
@@ -936,24 +898,16 @@ pub async fn telescope_stop_stack(
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Stop stacking for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client
-            .send_command(Command::IscopeStopView(Some(StopViewParams {
-                stage: StopStage::Stack,
-            })))
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::IMAGING_STOPPED,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "type": "stacking",
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_stop_stack",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(result)
 }
@@ -964,8 +918,17 @@ pub async fn telescope_get_stacking_status(
     state: State<'_, AppState>,
     telescope_id: String,
 ) -> Result<serde_json::Value, String> {
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(client.send_command(Command::GetStackInfo).await)?;
+
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_get_stacking_status",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(result)
 }

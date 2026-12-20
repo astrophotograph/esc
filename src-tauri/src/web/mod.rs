@@ -13,8 +13,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use scopinator_seestar::command::params::*;
-use scopinator_seestar::command::{Command, ImagingCommand};
+use scopinator_seestar::command::Command;
 use scopinator_seestar::SeestarClient;
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Arc;
@@ -247,15 +246,7 @@ async fn dispatch_command(
         "set_scope_location" => cmd_set_location(state, &payload).await,
 
         // --- Imaging ---
-        "imaging_start" => cmd_imaging_start(state, &payload).await,
-        "imaging_stop" => cmd_imaging_stop(state, &payload).await,
-        "telescope_start_recording" => cmd_start_recording(state, &payload).await,
-        "telescope_stop_recording" => cmd_stop_recording(state, &payload).await,
-        "telescope_plate_solve" => cmd_plate_solve(state, &payload).await,
         "telescope_reboot" => cmd_reboot(state, &payload).await,
-        "telescope_start_stack" => cmd_start_stack(state, &payload).await,
-        "telescope_stop_stack" => cmd_stop_stack(state, &payload).await,
-        "telescope_get_stacking_status" => cmd_get_stacking_status(state, &payload).await,
         "telescope_save_image" => cmd_save_image(state, &payload).await,
 
         // --- Status ---
@@ -576,87 +567,9 @@ async fn cmd_set_location(state: &AppState, payload: &serde_json::Value) -> Resu
     )
 }
 
-async fn cmd_imaging_start(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let target_name = payload.get("targetName").or_else(|| payload.get("target_name"))
-        .and_then(|v| v.as_str()).map(String::from);
-    // A view that is already running (a stack, most importantly) is left
-    // alone: starting a view again would end it. Only the stream is armed.
-    if let Some(stage) = crate::telescope::fetch_running_view_stage(&client).await {
-        if let Err(e) = client.begin_streaming().await {
-            tracing::warn!("Web API: begin_streaming failed for running view: {}", e);
-        }
-        return Ok(serde_json::json!({ "success": true, "already_running": stage }));
-    }
-    // Start the view on the control port (4700)...
-    let result = response_to_json(
-        client.send_command(Command::IscopeStartView(StartViewParams {
-            mode: Some(ViewMode::Star),
-            target_name,
-            target_ra_dec: None,
-            target_type: None,
-            lp_filter: None,
-        })).await,
-    )?;
-    // ...then arm the live frame stream on the imaging port (4800). In star mode
-    // the scope only pushes preview frames once begin_streaming has been sent.
-    if let Err(e) = client.begin_streaming().await {
-        tracing::warn!("Web API: begin_streaming failed after start view: {}", e);
-    }
-    Ok(result)
-}
-
-async fn cmd_imaging_stop(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    // No stage = stop the whole view. Stopping only the Stack stage leaves the
-    // view working, and the scope then refuses a view plan with 268.
-    response_to_json(client.send_command(Command::IscopeStopView(None)).await)
-}
-
-async fn cmd_start_recording(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    client.begin_streaming().await.map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "success": true }))
-}
-
-async fn cmd_stop_recording(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    client.send_imaging(ImagingCommand::StopStreaming).await.map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "success": true }))
-}
-
-async fn cmd_plate_solve(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(client.send_command(Command::StartSolve).await)
-}
-
 async fn cmd_reboot(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
     let client = get_client(state, &tid(payload)?)?;
     response_to_json(client.send_command(Command::PiReboot).await)
-}
-
-async fn cmd_start_stack(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let restart = payload.get("restart").and_then(|v| v.as_bool());
-    response_to_json(
-        client.send_command(Command::IscopeStartStack(
-            restart.map(|r| StartStackParams { restart: Some(r) }),
-        )).await,
-    )
-}
-
-async fn cmd_stop_stack(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(
-        client.send_command(Command::IscopeStopView(Some(StopViewParams {
-            stage: StopStage::Stack,
-        }))).await,
-    )
-}
-
-async fn cmd_get_stacking_status(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(client.send_command(Command::GetStackInfo).await)
 }
 
 async fn cmd_save_image(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {

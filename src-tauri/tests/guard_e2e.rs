@@ -275,6 +275,10 @@ impl Rule for RefuseAll {
     }
 }
 
+/// Commands that speak only on the imaging port, where the mock listens to
+/// nothing: for these the answer is all there is to check.
+const IMAGING_PORT_ONLY: &[&str] = &["telescope_start_recording", "telescope_stop_recording"];
+
 /// A payload each core command accepts, so that a refusal can only be the
 /// guard's and a success means the device was reached.
 fn valid_payload(command: &str) -> Value {
@@ -317,13 +321,20 @@ async fn with_a_rule_that_refuses_everything_only_the_stops_reach_the_device() {
             assert_eq!(e.code, "device", "{name} with no rules: {e}");
         }
         let unguarded = commanded(&server).len();
-        assert!(unguarded > before, "{name} with no rules sent nothing");
+        let seen = !IMAGING_PORT_ONLY.contains(name);
+        assert!(
+            !seen || unguarded > before,
+            "{name} with no rules sent nothing"
+        );
 
         let result = dispatch_with(&ctx, &[&RefuseAll], &GuardCtx::now(), name, payload).await;
         let reached = commanded(&server).len() - unguarded;
         if NEVER_REFUSED.contains(name) {
             result.unwrap_or_else(|e| panic!("{name} is a stop and was refused: {e}"));
-            assert!(reached > 0, "{name} is a stop and did not reach the device");
+            assert!(
+                !seen || reached > 0,
+                "{name} is a stop and did not reach the device"
+            );
         } else {
             // Queries too: a rule is shown every command but the stops,
             // and it is the rule that decides which ones it cares about
@@ -340,7 +351,13 @@ async fn with_a_rule_that_refuses_everything_only_the_stops_reach_the_device() {
         .collect();
     assert_eq!(
         stops_in_core,
-        [&"telescope_stop_move", &"telescope_stop_goto"],
+        [
+            &"telescope_stop_move",
+            &"telescope_stop_goto",
+            &"imaging_stop",
+            &"telescope_stop_stack",
+            &"telescope_stop_recording"
+        ],
         "a stop moved into the core: check it is exercised above"
     );
 }

@@ -11,6 +11,7 @@
 //! server has nowhere to send them yet.
 
 pub mod camera;
+pub mod imaging;
 pub mod motion;
 pub mod schedule;
 
@@ -116,6 +117,14 @@ const COMMANDS: &[&str] = &[
     "telescope_get_focuser_position",
     "telescope_set_gain",
     "telescope_set_exposure",
+    "imaging_start",
+    "imaging_stop",
+    "telescope_start_recording",
+    "telescope_stop_recording",
+    "telescope_plate_solve",
+    "telescope_start_stack",
+    "telescope_stop_stack",
+    "telescope_get_stacking_status",
 ];
 
 /// Every command name [`dispatch`] handles.
@@ -221,6 +230,24 @@ async fn run(ctx: &Ctx<'_>, name: &str, payload: &Value) -> Result<Value, Comman
         "telescope_set_gain" => camera::telescope_set_gain(ctx, params(name, payload)?).await,
         "telescope_set_exposure" => {
             camera::telescope_set_exposure(ctx, params(name, payload)?).await
+        }
+        "imaging_start" => imaging::imaging_start(ctx, params(name, payload)?).await,
+        "imaging_stop" => imaging::imaging_stop(ctx, params(name, payload)?).await,
+        "telescope_start_recording" => {
+            imaging::telescope_start_recording(ctx, params(name, payload)?).await
+        }
+        "telescope_stop_recording" => {
+            imaging::telescope_stop_recording(ctx, params(name, payload)?).await
+        }
+        "telescope_plate_solve" => {
+            imaging::telescope_plate_solve(ctx, params(name, payload)?).await
+        }
+        "telescope_start_stack" => {
+            imaging::telescope_start_stack(ctx, params(name, payload)?).await
+        }
+        "telescope_stop_stack" => imaging::telescope_stop_stack(ctx, params(name, payload)?).await,
+        "telescope_get_stacking_status" => {
+            imaging::telescope_get_stacking_status(ctx, params(name, payload)?).await
         }
         _ => Err(CommandError::new(
             "unknown_command",

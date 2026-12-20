@@ -124,12 +124,7 @@ const NO_OVERRIDE: RefuseAll = RefuseAll {
 /// The stop commands that still live outside the core. A name leaves this
 /// list when its command moves into the core; the test below then fails
 /// until it does.
-const STOPS_NOT_YET_IN_CORE: &[&str] = &[
-    "imaging_stop",
-    "telescope_stop_stack",
-    "telescope_stop_recording",
-    "disconnect_telescope",
-];
+const STOPS_NOT_YET_IN_CORE: &[&str] = &["disconnect_telescope"];
 
 #[test]
 fn every_never_refused_name_is_a_real_command() {
