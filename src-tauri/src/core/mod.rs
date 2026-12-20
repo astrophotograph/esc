@@ -7,11 +7,12 @@
 //! parameters, and handed to its handler.
 //!
 //! What differs between the two callers is where events go, which is the
-//! [`EventSink`] in the [`Ctx`]: the desktop emits to its window, the web
-//! server has nowhere to send them yet.
+//! [`EventSink`] in the [`Ctx`]: the web server publishes them on the event
+//! bus ([`events`]), the desktop emits to its window and publishes too.
 
 pub mod camera;
 pub mod connection;
+pub mod events;
 pub mod imaging;
 pub mod motion;
 pub mod schedule;
@@ -84,12 +85,17 @@ impl EventSink for NoEvents {
     fn emit(&self, _name: &str, _payload: Value) {}
 }
 
-/// Emits to the desktop app's window. A failure to emit is logged, and does
-/// not fail the command: by then the telescope has already acted on it.
+/// Emits to the desktop app's window, and publishes on the event bus. A
+/// failure to emit is logged, and does not fail the command: by then the
+/// telescope has already acted on it.
 pub struct TauriEvents(pub tauri::AppHandle);
 
 impl EventSink for TauriEvents {
     fn emit(&self, name: &str, payload: Value) {
+        use tauri::Manager;
+        if let Some(state) = self.0.try_state::<AppState>() {
+            events::publish(&state.bus, name, payload.clone());
+        }
         if let Err(e) = crate::events::emit_event(&self.0, name, payload) {
             tracing::warn!("{e}");
         }

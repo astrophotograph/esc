@@ -37,6 +37,7 @@ pub fn create_router(state: WebState, static_dir: Option<std::path::PathBuf>) ->
     // iPhone on LAN) reach everything through a single port via the Vite proxy.
     let router = Router::new()
         .route("/api/:command", post(command_handler))
+        .route("/events", get(events_handler))
         .route("/download/image/:telescope_id", get(download_image_handler))
         .merge(crate::streaming::create_router())
         .with_state(state);
@@ -129,6 +130,62 @@ fn command_error_json(e: &crate::core::CommandError) -> Response {
 }
 
 #[derive(Debug, serde::Deserialize)]
+struct EventsQuery {
+    /// Only this telescope's events, and those that concern no telescope.
+    telescope_id: Option<String>,
+}
+
+/// `GET /events[?telescope_id=…]`: the event bus as Server-Sent Events.
+///
+/// Each message's `event:` is the bus event's name and its `data:` is JSON
+/// `{ telescopeId, payload }`. A reader that falls too far behind gets one
+/// `event: resync` with `data: {"missed": n}` and should fetch state again.
+/// The subscription lives in the stream and ends with it, when the reader
+/// goes away.
+async fn events_handler(
+    AxumState(state): AxumState<WebState>,
+    Query(query): Query<EventsQuery>,
+) -> axum::response::sse::Sse<
+    impl futures::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
+> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use tokio::sync::broadcast::error::RecvError;
+
+    // Subscribed before the response starts: nothing published from here
+    // on is missed
+    let subscription = state.bus.subscribe();
+    let stream = futures::stream::unfold(
+        (subscription, query.telescope_id),
+        |(mut subscription, only)| async move {
+            loop {
+                let message = match subscription.recv().await {
+                    Ok(event) => {
+                        if let (Some(only), Some(telescope)) = (&only, &event.telescope_id) {
+                            if only != telescope {
+                                continue;
+                            }
+                        }
+                        Event::default().event(&event.name).data(
+                            serde_json::json!({
+                                "telescopeId": event.telescope_id,
+                                "payload": event.payload,
+                            })
+                            .to_string(),
+                        )
+                    }
+                    Err(RecvError::Lagged(missed)) => Event::default()
+                        .event("resync")
+                        .data(serde_json::json!({ "missed": missed }).to_string()),
+                    Err(RecvError::Closed) => return None,
+                };
+                return Some((Ok(message), (subscription, only)));
+            }
+        },
+    );
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+#[derive(Debug, serde::Deserialize)]
 struct DownloadImageQuery {
     format: Option<String>,
     filename: Option<String>,
@@ -198,7 +255,7 @@ async fn dispatch_command(
     if crate::core::command_names().contains(&command) {
         let ctx = crate::core::Ctx {
             state,
-            events: &crate::core::NoEvents,
+            events: &crate::core::events::BusEvents(state.bus.clone()),
         };
         return crate::core::dispatch(&ctx, command, payload).await;
     }

@@ -4,6 +4,7 @@
 use std::net::Ipv4Addr;
 
 pub mod commands;
+pub mod device_event;
 pub mod discovery;
 pub mod status;
 
@@ -171,6 +172,37 @@ pub fn spawn_goto_watcher(
                     None => {}
                 },
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+/// Pass a client's events on to the event bus, as `device:event` for this
+/// telescope. Ends when the client shuts down. A burst the task cannot keep
+/// up with loses its oldest events and goes on.
+pub fn spawn_event_forwarder(
+    bus: tokio::sync::broadcast::Sender<crate::core::events::BusEvent>,
+    telescope_id: String,
+    client: &scopinator_seestar::SeestarClient,
+) {
+    use crate::core::events::{BusEvent, DEVICE_EVENT};
+    use tokio::sync::broadcast::error::RecvError;
+    let mut events = client.subscribe_events();
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    // Nobody listening is not an error
+                    let _ = bus.send(BusEvent {
+                        name: DEVICE_EVENT.to_string(),
+                        telescope_id: Some(telescope_id.clone()),
+                        payload: device_event::device_event_json(&event),
+                    });
+                }
+                Err(RecvError::Lagged(missed)) => {
+                    tracing::warn!("{telescope_id}: {missed} device events not forwarded");
+                }
                 Err(RecvError::Closed) => break,
             }
         }

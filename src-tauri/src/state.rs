@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Application state shared across the Tauri app
-#[derive(Default)]
 pub struct AppState {
     /// Connected telescopes indexed by their ID
     pub telescopes: Arc<RwLock<HashMap<String, TelescopeConnection>>>,
@@ -16,6 +15,21 @@ pub struct AppState {
     /// `AutoGoto` events (see `telescope::spawn_goto_watcher`) and cleared when
     /// the next goto starts. The view state alone never reports a failure.
     pub goto_errors: GotoErrors,
+    /// The event bus: what commands emit and what telescopes send on their
+    /// own (see `core::events`). The web server's `/events` reads it.
+    pub bus: tokio::sync::broadcast::Sender<crate::core::events::BusEvent>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            telescopes: Default::default(),
+            imaging_sessions: Default::default(),
+            interop_pem: Default::default(),
+            goto_errors: Default::default(),
+            bus: crate::core::events::new_bus(),
+        }
+    }
 }
 
 /// Last goto failure per telescope ID.
@@ -78,6 +92,7 @@ impl Clone for AppState {
             imaging_sessions: Arc::clone(&self.imaging_sessions),
             interop_pem: Arc::clone(&self.interop_pem),
             goto_errors: Arc::clone(&self.goto_errors),
+            bus: self.bus.clone(),
         }
     }
 }

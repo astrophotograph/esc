@@ -202,6 +202,11 @@ async fn open_seestar(
             .await
             .map_err(|e| format!("Connection failed: {}", e))?;
 
+    // From the first moment, so that what the telescope says while the link
+    // comes up is not missed. If the link fails the client is dropped and
+    // this ends with it.
+    crate::telescope::spawn_event_forwarder(state.bus.clone(), telescope_id.to_string(), &client);
+
     client
         .wait_for_connection(Duration::from_secs(10))
         .await
