@@ -6,8 +6,8 @@ mod commands;
 mod core;
 mod database;
 mod events;
-// No rule exists yet, so parts of the guard are unused in this binary.
-// Remove the allow with the first rule.
+// Parts of the guard are used only by the library's tests (`check`,
+// `Rule::name`) or by rules still to come (`GuardCtx::now`).
 #[allow(dead_code)]
 mod guard;
 mod imaging;

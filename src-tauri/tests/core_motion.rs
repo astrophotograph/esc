@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{load_session, ReplayServer};
-use eesc_lib::core::{command_names, dispatch, Ctx, EventSink, NoEvents};
+use eesc_lib::core::{command_names, dispatch, dispatch_with, Ctx, EventSink, NoEvents};
+use eesc_lib::guard::GuardCtx;
 use eesc_lib::state::{AppState, ConnectionStatus, TelescopeConnection};
 use scopinator_seestar::{SeestarClient, SeestarConfig};
 use serde_json::{json, Value};
@@ -190,20 +191,32 @@ async fn a_jog_is_the_same_message_nested_or_flat() {
     );
 }
 
-/// Not a rule anyone chose: this pins that the core does not limit a jog,
-/// so that the guard is the one place that will.
+/// The handler itself limits nothing: with the guard's rules taken away, a
+/// jog goes out as it came. The limits are the guard's (`guard::ranges`),
+/// and this pins that there is no second copy of them here.
 #[tokio::test]
-async fn a_jog_is_not_limited_by_the_core() {
+async fn a_jog_is_not_limited_by_its_handler() {
+    let server = ReplayServer::start(&load_session(SESSION)).await;
+    let state = state_connected_to(&server).await;
+    let ctx = Ctx {
+        state: &state,
+        events: &NoEvents,
+    };
+    dispatch_with(
+        &ctx,
+        &[],
+        &GuardCtx::now(),
+        "telescope_move",
+        json!({ "telescopeId": "t1", "direction": "e", "speed": 3.0, "durationSec": 600.0 }),
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        sent_by(
-            "telescope_move",
-            json!({ "telescopeId": "t1", "direction": "e", "speed": 3.0, "durationSec": 600.0 })
-        )
-        .await,
-        json!({
+        motion(&server),
+        [json!({
             "method": "scope_speed_move",
             "params": { "angle": 180, "level": 1, "dur_sec": 600, "percent": 300, "verify": true }
-        })
+        })]
     );
 }
 

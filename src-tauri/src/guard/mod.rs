@@ -9,7 +9,9 @@
 //! The commands in [`NEVER_REFUSED`] are not shown to any rule. Stopping is
 //! always allowed, whatever a rule thinks of the state of the world.
 //!
-//! There are no rules yet: [`rules`] is empty.
+//! The rules are in the submodules; [`rules`] lists them in order.
+
+pub mod ranges;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -61,7 +63,8 @@ pub trait Rule: Send + Sync {
 
 /// The rules every command is checked against, in order.
 pub fn rules() -> &'static [&'static dyn Rule] {
-    &[]
+    static RULES: [&dyn Rule; 2] = [&ranges::GotoRange, &ranges::JogLimits];
+    &RULES
 }
 
 /// Commands no rule can refuse or change: the ones that stop something.
@@ -194,13 +197,29 @@ mod tests {
 
     #[test]
     fn with_no_rules_everything_is_allowed() {
-        assert!(rules().is_empty(), "this test is about the empty list");
-        let payload = json!({ "ra": 1.0 });
+        assert_eq!(
+            verdict(&[], "goto_target", json!({ "ra": 99.0, "dec": 99.0 })),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn the_real_rules_are_the_ones_listed() {
+        let names: Vec<&str> = rules().iter().map(|r| r.name()).collect();
+        assert_eq!(names, ["goto_range", "jog_limits"]);
+        // and `check` is the one that uses them
+        let payload = json!({ "ra": 99.0, "dec": 0.0 });
         let call = Call {
             name: "goto_target",
             payload: &payload,
         };
-        assert_eq!(check(&call, &GuardCtx::now()), Verdict::Allow);
+        assert!(matches!(
+            check(&call, &GuardCtx::now()),
+            Verdict::Refuse {
+                rule: "goto_range",
+                ..
+            }
+        ));
     }
 
     #[test]

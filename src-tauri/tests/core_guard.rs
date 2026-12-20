@@ -1,6 +1,7 @@
 //! The guard at the command core: a refused command sends nothing, a
 //! clamped one sends what the rule made of it, and a stop always goes out.
-//! The rules here exist only for these tests; the real list is empty.
+//! The first tests use rules that exist only here; the last ones go through
+//! `dispatch`, and so through the real rules.
 
 mod common;
 
@@ -326,4 +327,128 @@ async fn an_unknown_command_is_unknown_before_any_rule_sees_it() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "unknown_command");
+}
+
+// ---------------------------------------------------------------------------
+// The real rules, through `dispatch`
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_goto_outside_the_sky_sends_nothing() {
+    let server = ReplayServer::start(&load_session(SESSION)).await;
+    let state = state_connected_to(&server).await;
+    let ctx = Ctx {
+        state: &state,
+        events: &NoEvents,
+    };
+
+    for (ra, dec) in [(25.0, 10.0), (-0.5, 10.0), (5.0, 91.0), (5.0, -91.0)] {
+        let err = dispatch(
+            &ctx,
+            "goto_target",
+            json!({ "telescopeId": "t1", "params": { "target_name": "nowhere", "ra": ra, "dec": dec } }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "guard_refused", "ra {ra} dec {dec}: {err}");
+        assert!(err.message.contains("goto_range"), "{err}");
+    }
+    assert!(motion(&server).is_empty(), "{:?}", motion(&server));
+
+    // The edges of the sky are on it
+    for (ra, dec) in [(0.0, -90.0), (24.0, 90.0)] {
+        dispatch(
+            &ctx,
+            "goto_target",
+            json!({ "telescopeId": "t1", "ra": ra, "dec": dec }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("ra {ra} dec {dec}: {e}"));
+    }
+    assert_eq!(motion(&server).len(), 2);
+}
+
+#[tokio::test]
+async fn a_wild_jog_reaches_the_device_at_full_speed_for_ten_seconds() {
+    let server = ReplayServer::start(&load_session(SESSION)).await;
+    let state = state_connected_to(&server).await;
+    let ctx = Ctx {
+        state: &state,
+        events: &NoEvents,
+    };
+
+    for payload in [
+        json!({ "telescopeId": "t1", "direction": "n", "speed": 50, "durationSec": 3600 }),
+        // as the jog buttons would send it
+        json!({ "telescopeId": "t1", "params": { "direction": "n", "speed": 50.0, "duration_sec": 3600.0 } }),
+        json!({ "telescope_id": "t1", "direction": "n", "speed": 1.01, "duration_sec": 10.5 }),
+    ] {
+        dispatch(&ctx, "telescope_move", payload.clone())
+            .await
+            .unwrap_or_else(|e| panic!("{payload}: {e}"));
+    }
+    let expected = json!({
+        "method": "scope_speed_move",
+        "params": { "angle": 90, "level": 1, "dur_sec": 10, "percent": 100, "verify": true }
+    });
+    assert_eq!(
+        motion(&server),
+        [expected.clone(), expected.clone(), expected]
+    );
+}
+
+#[tokio::test]
+async fn a_jog_in_range_is_what_it_was_and_a_negative_one_sends_nothing() {
+    let server = ReplayServer::start(&load_session(SESSION)).await;
+    let state = state_connected_to(&server).await;
+    let ctx = Ctx {
+        state: &state,
+        events: &NoEvents,
+    };
+
+    for (payload, percent, dur_sec) in [
+        // what the jog buttons send
+        (
+            json!({ "telescopeId": "t1", "params": { "direction": "w", "speed": 1.0, "duration_sec": 5.0 } }),
+            100,
+            5,
+        ),
+        (
+            json!({ "telescopeId": "t1", "direction": "w", "speed": 0.3, "durationSec": 10.0 }),
+            30,
+            10,
+        ),
+        // the defaults
+        (json!({ "telescopeId": "t1", "direction": "w" }), 100, 5),
+    ] {
+        // with the real rules and with none: the same message
+        dispatch(&ctx, "telescope_move", payload.clone())
+            .await
+            .unwrap();
+        dispatch_with(&ctx, &[], &GuardCtx::now(), "telescope_move", payload)
+            .await
+            .unwrap();
+        let sent = motion(&server);
+        let n = sent.len();
+        assert_eq!(sent[n - 1], sent[n - 2]);
+        assert_eq!(
+            sent[n - 1],
+            json!({
+                "method": "scope_speed_move",
+                "params": { "angle": 0, "level": 1, "dur_sec": dur_sec, "percent": percent, "verify": true }
+            })
+        );
+    }
+
+    let before = motion(&server).len();
+    for payload in [
+        json!({ "telescopeId": "t1", "direction": "w", "speed": -1.0 }),
+        json!({ "telescopeId": "t1", "params": { "direction": "w", "duration_sec": -5.0 } }),
+    ] {
+        let err = dispatch(&ctx, "telescope_move", payload.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "guard_refused", "{payload}: {err}");
+    }
+    assert_eq!(motion(&server).len(), before);
 }
