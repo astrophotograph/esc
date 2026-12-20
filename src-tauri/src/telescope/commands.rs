@@ -553,26 +553,16 @@ pub async fn telescope_focus(
         position
     );
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client
-            .send_command(Command::MoveFocuser(MoveFocuserParams {
-                step: position,
-                ret_step: true,
-            }))
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "focus",
-            "position": position,
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_focus",
+        serde_json::json!({ "telescopeId": telescope_id, "position": position }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -591,40 +581,16 @@ pub async fn telescope_focus_increment(
         increment
     );
 
-    let client = get_client(&state, &telescope_id)?;
-
-    // Get current position first
-    let current_resp = client
-        .send_command(Command::GetFocuserPosition)
-        .await
-        .map_err(|e| format!("Failed to get focuser position: {e}"))?;
-    let current_pos = current_resp
-        .result
-        .as_ref()
-        .and_then(|v| v.get("step"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0) as i32;
-    let new_pos = current_pos + increment;
-
-    let result = response_to_json(
-        client
-            .send_command(Command::MoveFocuser(MoveFocuserParams {
-                step: new_pos,
-                ret_step: true,
-            }))
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "focus_increment",
-            "increment": increment,
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_focus_increment",
+        serde_json::json!({ "telescopeId": telescope_id, "increment": increment }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -638,18 +604,16 @@ pub async fn telescope_auto_focus(
 ) -> Result<String, String> {
     tracing::info!("Auto-focus command for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(client.start_auto_focus().await)?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "auto_focus",
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_auto_focus",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -788,23 +752,16 @@ pub async fn telescope_set_gain(
 ) -> Result<String, String> {
     tracing::info!("Set gain for telescope {}: gain={}", telescope_id, gain);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client
-            .send_command(Command::SetControlValue("gain".to_string(), gain))
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "set_gain",
-            "gain": gain,
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_set_gain",
+        serde_json::json!({ "telescopeId": telescope_id, "gain": gain }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -823,28 +780,16 @@ pub async fn telescope_set_exposure(
         exposure_ms
     );
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client
-            .send_command(Command::SetSetting(SettingParams {
-                // `exp_ms` is an object on the wire; a bare number is refused
-                // ("expected object param"). This is the stacking sub-exposure.
-                exp_ms: Some(serde_json::json!({ "stack_l": exposure_ms })),
-                ..Default::default()
-            }))
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "set_exposure",
-            "exposure_ms": exposure_ms,
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_set_exposure",
+        serde_json::json!({ "telescopeId": telescope_id, "exposureMs": exposure_ms }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -880,8 +825,16 @@ pub async fn telescope_get_focuser_position(
 ) -> Result<String, String> {
     tracing::info!("Get focuser position for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(client.send_command(Command::GetFocuserPosition).await)?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_get_focuser_position",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }

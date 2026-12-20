@@ -10,6 +10,7 @@
 //! [`EventSink`] in the [`Ctx`]: the desktop emits to its window, the web
 //! server has nowhere to send them yet.
 
+pub mod camera;
 pub mod motion;
 pub mod schedule;
 
@@ -108,6 +109,13 @@ const COMMANDS: &[&str] = &[
     "telescope_move_to_horizon",
     "telescope_set_mount_mode",
     "schedule_set_view_plan",
+    "telescope_focus",
+    "set_focus",
+    "telescope_focus_increment",
+    "telescope_auto_focus",
+    "telescope_get_focuser_position",
+    "telescope_set_gain",
+    "telescope_set_exposure",
 ];
 
 /// Every command name [`dispatch`] handles.
@@ -201,6 +209,19 @@ async fn run(ctx: &Ctx<'_>, name: &str, payload: &Value) -> Result<Value, Comman
             motion::telescope_set_mount_mode(ctx, params(name, payload)?).await
         }
         "schedule_set_view_plan" => schedule::set_view_plan(ctx, params(name, payload)?).await,
+        "telescope_focus" => camera::telescope_focus(ctx, params(name, payload)?).await,
+        "set_focus" => camera::telescope_focus(ctx, params(name, payload)?).await,
+        "telescope_focus_increment" => {
+            camera::telescope_focus_increment(ctx, params(name, payload)?).await
+        }
+        "telescope_auto_focus" => camera::telescope_auto_focus(ctx, params(name, payload)?).await,
+        "telescope_get_focuser_position" => {
+            camera::telescope_get_focuser_position(ctx, params(name, payload)?).await
+        }
+        "telescope_set_gain" => camera::telescope_set_gain(ctx, params(name, payload)?).await,
+        "telescope_set_exposure" => {
+            camera::telescope_set_exposure(ctx, params(name, payload)?).await
+        }
         _ => Err(CommandError::new(
             "unknown_command",
             format!("Unknown command: {name}"),
@@ -231,6 +252,25 @@ fn params<T: DeserializeOwned>(command: &str, payload: &Value) -> Result<T, Comm
             CommandError::invalid_params(format!("{command}: {path}: {inner}"))
         }
     })
+}
+
+/// Read a whole number that may arrive written as a float. A browser sends
+/// `1500` or `1500.0` as it pleases, and the web server always took either,
+/// dropping any fraction. A number that is not finite, or does not fit, is
+/// refused.
+pub(crate) fn whole_number<'de, D>(deserializer: D) -> Result<i32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    let value = <f64 as serde::Deserialize>::deserialize(deserializer)?;
+    let whole = value.trunc();
+    if !whole.is_finite() || whole < i32::MIN as f64 || whole > i32::MAX as f64 {
+        return Err(D::Error::custom(format!(
+            "{value} is not a whole number in range"
+        )));
+    }
+    Ok(whole as i32)
 }
 
 /// The live client of a connected telescope.

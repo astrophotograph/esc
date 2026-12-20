@@ -243,18 +243,12 @@ async fn dispatch_command(
         // --- Mount: goto, park, jog, stop, horizon and mount mode are in the core ---
 
         // --- Focus ---
-        "telescope_focus" | "set_focus" => cmd_focus(state, &payload).await,
-        "telescope_focus_increment" => cmd_focus_increment(state, &payload).await,
-        "telescope_auto_focus" => cmd_auto_focus(state, &payload).await,
         "telescope_startup" => cmd_startup(state, &payload).await,
         "set_scope_location" => cmd_set_location(state, &payload).await,
-        "telescope_get_focuser_position" => cmd_get_focuser_position(state, &payload).await,
 
         // --- Imaging ---
         "imaging_start" => cmd_imaging_start(state, &payload).await,
         "imaging_stop" => cmd_imaging_stop(state, &payload).await,
-        "telescope_set_gain" => cmd_set_gain(state, &payload).await,
-        "telescope_set_exposure" => cmd_set_exposure(state, &payload).await,
         "telescope_start_recording" => cmd_start_recording(state, &payload).await,
         "telescope_stop_recording" => cmd_stop_recording(state, &payload).await,
         "telescope_plate_solve" => cmd_plate_solve(state, &payload).await,
@@ -556,42 +550,6 @@ async fn cmd_disconnect(state: &AppState, payload: &serde_json::Value) -> Result
     Ok(serde_json::json!({ "success": true }))
 }
 
-async fn cmd_focus(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let position = required_f64(payload, "position")? as i32;
-    response_to_json(
-        client.send_command(Command::MoveFocuser(MoveFocuserParams {
-            step: position,
-            ret_step: true,
-        })).await,
-    )
-}
-
-async fn cmd_focus_increment(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let increment = required_f64(payload, "increment")? as i32;
-
-    let current_resp = client.send_command(Command::GetFocuserPosition).await
-        .map_err(|e| format!("Failed to get focuser position: {e}"))?;
-    let current_pos = current_resp.result
-        .as_ref()
-        .and_then(|v| v.get("step"))
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| "Focuser position unknown; not moving".to_string())? as i32;
-
-    response_to_json(
-        client.send_command(Command::MoveFocuser(MoveFocuserParams {
-            step: current_pos + increment,
-            ret_step: true,
-        })).await,
-    )
-}
-
-async fn cmd_auto_focus(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(client.start_auto_focus().await)
-}
-
 /// Send the startup sequence: set the scope clock (UTC) and observing location.
 /// Returns the scope's `pi_is_verified` status.
 async fn cmd_startup(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -616,11 +574,6 @@ async fn cmd_set_location(state: &AppState, payload: &serde_json::Value) -> Resu
             ))
             .await,
     )
-}
-
-async fn cmd_get_focuser_position(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(client.send_command(Command::GetFocuserPosition).await)
 }
 
 async fn cmd_imaging_start(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -658,27 +611,6 @@ async fn cmd_imaging_stop(state: &AppState, payload: &serde_json::Value) -> Resu
     // No stage = stop the whole view. Stopping only the Stack stage leaves the
     // view working, and the scope then refuses a view plan with 268.
     response_to_json(client.send_command(Command::IscopeStopView(None)).await)
-}
-
-async fn cmd_set_gain(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let gain = required_f64(payload, "gain")? as i32;
-    response_to_json(
-        client.send_command(Command::SetControlValue("gain".to_string(), gain)).await,
-    )
-}
-
-async fn cmd_set_exposure(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let exposure_ms = required_f64(payload, "exposure_ms")? as i64;
-    response_to_json(
-        client.send_command(Command::SetSetting(SettingParams {
-            // `exp_ms` is an object on the wire; a bare number is refused
-            // ("expected object param"). This is the stacking sub-exposure.
-            exp_ms: Some(serde_json::json!({ "stack_l": exposure_ms })),
-            ..Default::default()
-        })).await,
-    )
 }
 
 async fn cmd_start_recording(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -912,7 +844,8 @@ mod tests {
             ("telescope_focus", json!({ "telescopeId": "t1" }), "position"),
             ("telescope_focus_increment", json!({ "telescopeId": "t1" }), "increment"),
             ("telescope_set_gain", json!({ "telescopeId": "t1" }), "gain"),
-            ("telescope_set_exposure", json!({ "telescopeId": "t1" }), "exposure_ms"),
+            // the core names a member as the frontend spells it
+            ("telescope_set_exposure", json!({ "telescopeId": "t1" }), "exposureMs"),
         ] {
             let err = dispatch_command(&state, command, body).await.unwrap_err();
             assert!(

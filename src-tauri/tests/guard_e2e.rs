@@ -69,14 +69,17 @@ async fn state_connected_to(server: &ReplayServer) -> AppState {
     state
 }
 
-/// The methods by which a command in the core reaches the device.
-const DEVICE_METHODS: &[&str] = &[
-    "iscope_start_view",
-    "set_view_plan",
-    "scope_park",
-    "scope_speed_move",
-    "iscope_stop_view",
-    "scope_move_to_horizon",
+/// What the client sends by itself, whatever is asked of it: everything
+/// else the mock receives was a command's doing.
+const HOUSEKEEPING: &[&str] = &[
+    "test_connection",
+    "get_device_state",
+    "get_view_state",
+    "scope_get_equ_coord",
+    "get_verify_str",
+    "verify_client",
+    "pi_is_verified",
+    "pi_get_time",
 ];
 
 /// What the mock received from commands, as `{method, params}`: none of the
@@ -85,7 +88,7 @@ fn commanded(server: &ReplayServer) -> Vec<Value> {
     server
         .received()
         .into_iter()
-        .filter(|m| DEVICE_METHODS.contains(&m["method"].as_str().unwrap_or("")))
+        .filter(|m| !HOUSEKEEPING.contains(&m["method"].as_str().unwrap_or("")))
         .map(|m| json!({ "method": m["method"], "params": m.get("params").cloned() }))
         .collect()
 }
@@ -272,11 +275,6 @@ impl Rule for RefuseAll {
     }
 }
 
-/// Core commands that only read, and so may run whatever the rules say.
-/// Each entry needs a reason. There are none: every command in the core
-/// today moves the mount or changes what it will do.
-const READ_ONLY: &[&str] = &[];
-
 /// A payload each core command accepts, so that a refusal can only be the
 /// guard's and a success means the device was reached.
 fn valid_payload(command: &str) -> Value {
@@ -288,6 +286,10 @@ fn valid_payload(command: &str) -> Value {
             "plan_name": "night",
             "list": [{ "target_id": 1, "target_name": "M 13", "target_ra_dec": [16.69, 36.46], "start_min": 1300, "duration_min": 60 }]
         } }),
+        "telescope_focus" | "set_focus" => json!({ "telescopeId": "t1", "position": 1500 }),
+        "telescope_focus_increment" => json!({ "telescopeId": "t1", "increment": 10 }),
+        "telescope_set_gain" => json!({ "telescopeId": "t1", "gain": 80 }),
+        "telescope_set_exposure" => json!({ "telescopeId": "t1", "exposureMs": 10000 }),
         _ => json!({ "telescopeId": "t1" }),
     }
 }
@@ -306,20 +308,25 @@ async fn with_a_rule_that_refuses_everything_only_the_stops_reach_the_device() {
         let payload = valid_payload(name);
 
         // With no rules the payload is good and the device is reached: so
-        // what follows is about the guard and nothing else
-        dispatch_with(&ctx, &[], &GuardCtx::now(), name, payload.clone())
-            .await
-            .unwrap_or_else(|e| panic!("{name} with no rules: {e}"));
-        assert_eq!(commanded(&server).len(), before + 1, "{name} with no rules");
+        // what follows is about the guard and nothing else. (Some commands
+        // send more than one message.)
+        // A device-side failure is fine here (the mock does not know its
+        // focuser position, so a focus step stops after asking): what
+        // matters is that the payload was accepted and the device reached
+        if let Err(e) = dispatch_with(&ctx, &[], &GuardCtx::now(), name, payload.clone()).await {
+            assert_eq!(e.code, "device", "{name} with no rules: {e}");
+        }
+        let unguarded = commanded(&server).len();
+        assert!(unguarded > before, "{name} with no rules sent nothing");
 
         let result = dispatch_with(&ctx, &[&RefuseAll], &GuardCtx::now(), name, payload).await;
-        let reached = commanded(&server).len() - (before + 1);
+        let reached = commanded(&server).len() - unguarded;
         if NEVER_REFUSED.contains(name) {
             result.unwrap_or_else(|e| panic!("{name} is a stop and was refused: {e}"));
-            assert_eq!(reached, 1, "{name} is a stop and did not reach the device");
-        } else if READ_ONLY.contains(name) {
-            result.unwrap_or_else(|e| panic!("{name} only reads and was refused: {e}"));
+            assert!(reached > 0, "{name} is a stop and did not reach the device");
         } else {
+            // Queries too: a rule is shown every command but the stops,
+            // and it is the rule that decides which ones it cares about
             let err = result.expect_err(name);
             assert_eq!(err.code, "guard_refused", "{name}: {err}");
             assert_eq!(reached, 0, "{name} was refused and reached the device");
@@ -355,6 +362,10 @@ async fn the_web_server_hands_every_core_command_to_the_core() {
     assert!(commanded(&server).is_empty(), "{:?}", commanded(&server));
 }
 
+/// Names the web API accepts for a command the desktop has under another
+/// name. They have no desktop command of their own.
+const WEB_ALIASES: &[&str] = &["set_focus"];
+
 /// The desktop's commands cannot be called here, so their source is read:
 /// the function for each core command must hand over to `core::dispatch`
 /// under its own name, and must not reach for the telescope itself.
@@ -364,6 +375,9 @@ fn the_desktop_commands_delegate_to_the_core() {
     let functions: Vec<&str> = source.split("#[tauri::command]").skip(1).collect();
 
     for name in command_names() {
+        if WEB_ALIASES.contains(name) {
+            continue;
+        }
         let body = functions
             .iter()
             .find(|f| f.contains(&format!("pub async fn {name}(")))
