@@ -11,6 +11,7 @@ import { AppFooter } from './components/AppFooter'
 import { KeyboardHelp } from './components/KeyboardHelp'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Toaster } from './components/ui/toaster'
+import { SolarConfirmDialog } from './components/SolarConfirmDialog'
 import { initializeTauriEvents, cleanupTauriEvents } from './services/tauriEvents'
 import { runtime, invoke } from './services/api'
 import { useUIStore } from './stores/uiStore'
@@ -200,6 +201,9 @@ function App() {
 
       {/* Settings Panel */}
       <SettingsPanel />
+
+      {/* Asks about a solar filter when the backend refuses a goto near the Sun */}
+      <SolarConfirmDialog />
 
       {/* Toast Notifications */}
       <Toaster />

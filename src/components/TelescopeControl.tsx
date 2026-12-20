@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { invoke } from '../services/api'
+import { invoke, invokePointing } from '../services/api'
 import { listen } from '@tauri-apps/api/event'
 import { PictureInPicture2, Save, Compass } from 'lucide-react'
 import { Button } from './ui/button'
@@ -182,7 +182,7 @@ export function TelescopeControl() {
       setGotoTarget({ name: targetName, ra: raDeg, dec })
       setShowGotoOverlay(true)
 
-      await invoke('goto_target', {
+      await invokePointing('goto_target', {
         telescopeId: currentTelescopeId,
         params: { target_name: targetName, ra, dec }
       })

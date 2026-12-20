@@ -12,7 +12,7 @@ import {
 } from '../../components/ui/select'
 import { useSchedulerStore } from '../../stores/schedulerStore'
 import { useTelescopeStore } from '../../stores'
-import { invoke } from '../../services/api'
+import { invokePointing } from '../../services/api'
 import { scheduleToDevicePlan } from './utils/scheduleSerialization'
 import { toast } from '../../hooks/useToast'
 import { LocationPicker } from './components/LocationPicker'
@@ -52,7 +52,7 @@ export function ScheduleBuilder() {
     setSending(true)
     try {
       const wire = scheduleToDevicePlan(schedule)
-      const resp = await invoke<string>('schedule_set_view_plan', {
+      const resp = await invokePointing<string>('schedule_set_view_plan', {
         telescopeId: selectedTelescopeId,
         plan: wire,
       })

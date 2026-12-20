@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { invoke } from '../services/api'
+import { invoke, invokePointing } from '../services/api'
 import { Button } from './ui/button'
 import { useTelescopeStore, type TelescopeProtocol } from '../stores/telescopeStore'
 
@@ -91,7 +91,7 @@ export function TelescopePanel() {
     setLoading(true)
     setMessage('')
     try {
-      const result = await invoke<string>('goto_target', {
+      const result = await invokePointing<string>('goto_target', {
         telescopeId: currentTelescopeId,
         params: {
           target_name: targetName,

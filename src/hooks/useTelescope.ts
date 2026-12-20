@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { invoke } from '../services/api'
+import { invoke, invokePointing } from '../services/api'
 import { useTelescopeStore, TelescopeInfo, TelescopeStatus } from '../stores'
 
 // API response types
@@ -241,7 +241,7 @@ export function useTelescope() {
 
     try {
       // The desktop command returns a JSON string, the web API an object.
-      const resp = await invoke<ApiResponse | string>('goto_target', {
+      const resp = await invokePointing<ApiResponse | string>('goto_target', {
         telescopeId,
         params: { target_name: targetName, ra: raHours, dec },
       })
