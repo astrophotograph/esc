@@ -67,6 +67,8 @@ dirs = "5"
 
 # Date/time
 chrono = { version = "0.4", features = ["serde"] }
+# Site-local times for the planner's visibility curve
+chrono-tz = "0.10"
 
 # UUID generation
 uuid = { version = "1.0", features = ["v4", "serde"] }

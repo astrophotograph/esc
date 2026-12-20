@@ -298,6 +298,7 @@ pub const TELESCOPE_COMMANDS: &[&str] = &[
     "telescope_set_mount_mode",
     "telescope_move_to_horizon",
     "schedule_set_view_plan",
+    "telescope_set_view_mode",
 ];
 
 /// The telescope commands that are not in the command core, and why. Any

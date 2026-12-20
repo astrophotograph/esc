@@ -34,7 +34,9 @@ use crate::state::{AppState, ConnectionStatus};
 /// (the payload is missing something or has the wrong type),
 /// `not_connected` (no such telescope, or it has no live connection),
 /// `device` (the command was sent and the link failed), `unknown_command`,
-/// `guard_refused` (the guard did not let it run; nothing was sent).
+/// `guard_refused` (the guard did not let it run; nothing was sent),
+/// `parked` and `busy` (the telescope is in no state for it; nothing was
+/// sent).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct CommandError {
     pub code: String,
@@ -140,6 +142,7 @@ const COMMANDS: &[&str] = &[
     "telescope_reboot",
     "get_scope_settings",
     "set_scope_settings",
+    "telescope_set_view_mode",
 ];
 
 /// Every command name [`dispatch`] handles.
@@ -273,6 +276,7 @@ async fn run(ctx: &Ctx<'_>, name: &str, payload: &Value) -> Result<Value, Comman
         "telescope_reboot" => settings::telescope_reboot(ctx, params(name, payload)?).await,
         "get_scope_settings" => settings::get_scope_settings(ctx, params(name, payload)?).await,
         "set_scope_settings" => settings::set_scope_settings(ctx, params(name, payload)?).await,
+        "telescope_set_view_mode" => imaging::telescope_set_view_mode(ctx, params(name, payload)?).await,
         _ => Err(CommandError::new(
             "unknown_command",
             format!("Unknown command: {name}"),

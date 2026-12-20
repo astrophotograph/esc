@@ -109,13 +109,13 @@ const OTHER_ERROR: &str = "error";
 /// - 404: no such command.
 /// - 409: the request is well formed and the state of the world stands in
 ///   its way: the guard refused it (where the Sun is), the mount is parked,
-///   the telescope is not connected.
+///   a stack is running, the telescope is not connected.
 /// - 500: anything else, which is the telescope failing or refusing.
 pub fn error_status(code: &str) -> StatusCode {
     match code {
         "invalid_params" | OTHER_ERROR => StatusCode::BAD_REQUEST,
         "unknown_command" => StatusCode::NOT_FOUND,
-        "guard_refused" | "parked" | "not_connected" => StatusCode::CONFLICT,
+        "guard_refused" | "parked" | "busy" | "not_connected" => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -276,6 +276,7 @@ async fn dispatch_command(
 
         "planning_get_visibility" => cmd_planning_get_visibility(&payload).await,
         "planning_get_tonight_targets" => cmd_planning_get_tonight_targets(&payload).await,
+        "planning_get_visibility_curve" => cmd_planning_get_visibility_curve(&payload).await,
 
         _ => {
             return Err(crate::core::CommandError::new(
@@ -300,6 +301,7 @@ pub const OTHER_COMMANDS: &[&str] = &[
     "get_ip_location",
     "planning_get_visibility",
     "planning_get_tonight_targets",
+    "planning_get_visibility_curve",
 ];
 
 // ---------------------------------------------------------------------------
@@ -435,7 +437,10 @@ async fn cmd_get_status(state: &AppState, payload: &serde_json::Value) -> Result
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
-async fn cmd_get_ip_location() -> Result<serde_json::Value, String> {
+/// Roughly where this machine is, from its public IP address (asks
+/// ip-api.com). The frontend falls back to it when the browser's own
+/// geolocation fails.
+pub async fn cmd_get_ip_location() -> Result<serde_json::Value, String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -490,6 +495,25 @@ async fn cmd_planning_get_visibility(payload: &serde_json::Value) -> Result<serd
     let min_altitude = payload.get("minAltitude").and_then(|v| v.as_f64());
 
     let json_str = planning::planning_get_visibility(target, location, date, min_altitude).await?;
+    serde_json::from_str(&json_str).map_err(|e| format!("Parse error: {e}"))
+}
+
+async fn cmd_planning_get_visibility_curve(payload: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let number = |name: &str| {
+        payload
+            .get(name)
+            .and_then(|v| v.as_f64())
+            .ok_or_else(|| format!("Missing {name}"))
+    };
+    let tz = payload.get("tz").and_then(|v| v.as_str()).map(String::from);
+    let json_str = planning::planning_get_visibility_curve(
+        number("ra")?,
+        number("dec")?,
+        number("lat")?,
+        number("lon")?,
+        tz,
+    )
+    .await?;
     serde_json::from_str(&json_str).map_err(|e| format!("Parse error: {e}"))
 }
 
@@ -613,6 +637,42 @@ mod tests {
         assert_eq!(err.code, "unknown_command");
     }
 
+    #[tokio::test]
+    async fn the_visibility_curve_is_served_as_the_frontend_asks_for_it() {
+        let state = AppState::default();
+        // What ObjectSearch.tsx sends
+        let asked = json!({
+            "ra": 83.82, "dec": -5.39, "lat": 35.4, "lon": -99.35,
+            "elevation": 0, "tz": "America/Chicago", "min_altitude": 20
+        });
+        let curve = dispatch_command(&state, "planning_get_visibility_curve", asked)
+            .await
+            .unwrap();
+        assert_eq!(curve["curve"].as_array().unwrap().len(), 145);
+        for member in ["time_local", "time_label", "altitude_deg", "azimuth_deg", "sun_altitude_deg"] {
+            assert!(curve["curve"][0].get(member).is_some(), "{member}");
+        }
+        assert!(curve["events"].get("transit_time_local").is_some());
+        assert!(curve["twilight"].get("astro_dark_start").is_some());
+
+        let err = dispatch_command(
+            &state,
+            "planning_get_visibility_curve",
+            json!({ "ra": 83.82, "dec": -5.39, "lat": 35.4 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.message, "Missing lon");
+        let err = dispatch_command(
+            &state,
+            "planning_get_visibility_curve",
+            json!({ "ra": 83.82, "dec": -95.0, "lat": 35.4, "lon": -99.35 }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message.contains("dec"), "{err}");
+    }
+
     #[test]
     fn an_error_is_answered_with_the_status_that_fits_it() {
         for (code, status) in [
@@ -621,6 +681,7 @@ mod tests {
             ("unknown_command", 404),
             ("guard_refused", 409),
             ("parked", 409),
+            ("busy", 409),
             ("not_connected", 409),
             ("device", 500),
             ("anything else", 500),

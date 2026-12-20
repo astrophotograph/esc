@@ -289,6 +289,7 @@ fn valid_payload(command: &str) -> Value {
         "goto_target" => json!({ "telescopeId": "t1", "ra": 16.69, "dec": 36.46 }),
         "telescope_move" => json!({ "telescopeId": "t1", "direction": "n" }),
         "telescope_set_mount_mode" => json!({ "telescopeId": "t1", "eqMode": true }),
+        "telescope_set_view_mode" => json!({ "telescopeId": "t1", "mode": "scenery" }),
         "schedule_set_view_plan" => json!({ "telescopeId": "t1", "plan": {
             "plan_name": "night",
             "list": [{ "target_id": 1, "target_name": "M 13", "target_ra_dec": [16.69, 36.46], "start_min": 1300, "duration_min": 60 }]

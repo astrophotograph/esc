@@ -947,3 +947,26 @@ pub async fn schedule_set_view_plan(
     .await?;
     Ok(result)
 }
+
+/// Switch the view between the sky ("star") and scenery
+#[tauri::command]
+pub async fn telescope_set_view_mode(
+    state: State<'_, AppState>,
+    telescope_id: String,
+    mode: String,
+) -> Result<serde_json::Value, String> {
+    tracing::info!("Set view mode for telescope {}: {}", telescope_id, mode);
+
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_set_view_mode",
+        serde_json::json!({ "telescopeId": telescope_id, "mode": mode }),
+    )
+    .await?;
+
+    Ok(result)
+}

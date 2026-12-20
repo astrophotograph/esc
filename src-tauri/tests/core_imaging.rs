@@ -116,6 +116,7 @@ fn the_core_handles_every_imaging_command() {
         "telescope_start_stack",
         "telescope_stop_stack",
         "telescope_get_stacking_status",
+        "telescope_set_view_mode",
     ] {
         assert!(command_names().contains(&name), "{name}");
     }
@@ -296,4 +297,99 @@ async fn recording_starts_and_stops_the_frame_stream() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(result, json!({ "success": true }), "{name}");
     }
+}
+
+#[tokio::test]
+async fn the_view_mode_switches_between_the_sky_and_scenery() {
+    let (server, state, events) = telescope_with_view(idle()).await;
+    let ctx = Ctx {
+        state: &state,
+        events: &events,
+    };
+    // As TelescopeHeader.tsx sends it
+    for mode in ["scenery", "star"] {
+        let result = dispatch(
+            &ctx,
+            "telescope_set_view_mode",
+            json!({ "telescopeId": "t1", "mode": mode }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["success"], true, "{result}");
+    }
+    let all = sent(&server, METHODS);
+    println!("telescope_set_view_mode sent: {all:?}");
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(all[0]["method"], "iscope_start_view");
+    assert_eq!(all[0]["params"]["mode"], "scenery", "{}", all[0]);
+    assert_eq!(all[1]["params"]["mode"], "star", "{}", all[1]);
+    // a mode and no target, so nothing slews
+    for m in &all {
+        for absent in ["target_ra_dec", "target_name", "target_type"] {
+            assert!(m["params"].get(absent).is_none(), "{m}");
+        }
+    }
+
+    // Only those two: the solar system view is not switched to from here
+    for mode in [
+        json!("solar_sys"),
+        json!("Scenery"),
+        json!(""),
+        json!(1),
+        Value::Null,
+    ] {
+        let err = dispatch(
+            &ctx,
+            "telescope_set_view_mode",
+            json!({ "telescopeId": "t1", "mode": mode }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_params", "{mode}: {err}");
+    }
+    assert_eq!(sent(&server, METHODS).len(), 2);
+}
+
+#[tokio::test]
+async fn the_view_mode_is_not_changed_on_a_parked_mount_or_under_a_stack() {
+    for (view, code) in [
+        (json!({ "state": "Parked" }), "parked"),
+        (json!({ "state": "Parking" }), "parked"),
+        (json!({ "state": "working", "stage": "Stack" }), "busy"),
+    ] {
+        let (server, state, events) = telescope_with_view(view.clone()).await;
+        let ctx = Ctx {
+            state: &state,
+            events: &events,
+        };
+        let err = dispatch(
+            &ctx,
+            "telescope_set_view_mode",
+            json!({ "telescopeId": "t1", "mode": "scenery" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, code, "{view}: {err}");
+        assert!(
+            sent(&server, METHODS).is_empty(),
+            "{view}: {:?}",
+            sent(&server, METHODS)
+        );
+    }
+
+    // A live view that is not stacking is switched
+    let (server, state, events) =
+        telescope_with_view(json!({ "state": "working", "stage": "ContinuousExposure" })).await;
+    let ctx = Ctx {
+        state: &state,
+        events: &events,
+    };
+    dispatch(
+        &ctx,
+        "telescope_set_view_mode",
+        json!({ "telescopeId": "t1", "mode": "scenery" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent(&server, METHODS).len(), 1);
 }

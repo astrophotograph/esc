@@ -1,5 +1,7 @@
 //! Planning module for observation sessions and visibility.
 
+pub mod curve;
+
 use crate::catalog;
 use crate::database::models::Session;
 use crate::database::Database;
@@ -151,6 +153,40 @@ pub async fn planning_get_visibility(
     };
 
     serde_json::to_string(&info).map_err(|e| format!("Serialization error: {}", e))
+}
+
+/// A target's altitude through the night, for the planner's chart: see
+/// [`curve::visibility_curve`]. `ra` and `dec` are in degrees. `tz` is an
+/// IANA zone name for the site; without one (or with one that is not
+/// known) times are UTC.
+///
+/// The frontend sends these members in snake_case.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn planning_get_visibility_curve(
+    ra: f64,
+    dec: f64,
+    lat: f64,
+    lon: f64,
+    tz: Option<String>,
+) -> Result<String, String> {
+    for (name, value, limit) in [("dec", dec, 90.0), ("lat", lat, 90.0), ("lon", lon, 180.0)] {
+        if !value.is_finite() || value.abs() > limit {
+            return Err(format!("{name} {value} is outside -{limit} to {limit}"));
+        }
+    }
+    if !ra.is_finite() || !(0.0..=360.0).contains(&ra) {
+        return Err(format!("ra {ra} is outside 0 to 360 degrees"));
+    }
+    let tz = match tz.as_deref().map(str::parse::<chrono_tz::Tz>) {
+        Some(Ok(tz)) => tz,
+        Some(Err(_)) => {
+            tracing::warn!("Unknown time zone {:?}; visibility curve in UTC", tz);
+            chrono_tz::UTC
+        }
+        None => chrono_tz::UTC,
+    };
+    let result = curve::visibility_curve(ra, dec, lat, lon, tz, Utc::now());
+    serde_json::to_string(&result).map_err(|e| format!("Serialization error: {}", e))
 }
 
 /// Get recommended targets for tonight

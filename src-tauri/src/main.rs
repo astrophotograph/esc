@@ -38,6 +38,7 @@ fn main() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::greet,
+            commands::get_ip_location,
             telescope::add_telescope,
             telescope::connect_telescope,
             telescope::disconnect_telescope,
@@ -74,6 +75,7 @@ fn main() {
             telescope::telescope_set_mount_mode,
             telescope::telescope_move_to_horizon,
             telescope::schedule_set_view_plan,
+            telescope::telescope_set_view_mode,
             // Catalog commands
             catalog::catalog_search,
             catalog::catalog_quick_search,
@@ -82,6 +84,7 @@ fn main() {
             // Planning commands
             planning::planning_get_visibility,
             planning::planning_get_tonight_targets,
+            planning::planning_get_visibility_curve,
             planning::planning_create_session,
             planning::planning_get_sessions,
             planning::planning_end_session,
@@ -190,5 +193,159 @@ mod registration_tests {
             .collect();
         assert!(registered.len() > 30, "{registered:?}");
         assert_eq!(registered, crate::telescope::TELESCOPE_COMMANDS);
+    }
+
+    /// Every `module::command` in `generate_handler!`, by command name.
+    fn registered() -> Vec<&'static str> {
+        let source = include_str!("main.rs");
+        let start = source.find("generate_handler![").expect("generate_handler!");
+        let end = start + source[start..].find("])").expect("end of the list");
+        source[start..end]
+            .lines()
+            .map(|line| line.trim().trim_end_matches(','))
+            .filter(|line| !line.starts_with("//"))
+            .filter_map(|line| line.rsplit_once("::").map(|(_, name)| name))
+            .collect()
+    }
+
+    /// The command names in `invoke('name', ...)` and `invokePointing(...)`
+    /// calls in a TypeScript source, generic arguments allowed between the
+    /// function and its parenthesis. A call whose command is not a string
+    /// literal (the wrappers in `api.ts`) names nothing.
+    fn invoked_in(source: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for function in ["invoke", "invokePointing"] {
+            for (at, _) in source.match_indices(function) {
+                let before = source[..at].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                    continue;
+                }
+                let mut rest = &source[at + function.len()..];
+                if rest.starts_with('<') {
+                    let mut depth = 0;
+                    let Some(close) = rest.char_indices().find_map(|(i, c)| {
+                        match c {
+                            '<' => depth += 1,
+                            '>' => depth -= 1,
+                            _ => {}
+                        }
+                        (depth == 0).then_some(i)
+                    }) else {
+                        continue;
+                    };
+                    rest = &rest[close + 1..];
+                }
+                let Some(rest) = rest.strip_prefix('(') else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"' | '`')) else {
+                    continue;
+                };
+                if let Some(end) = rest[1..].find(quote) {
+                    names.push(rest[1..1 + end].to_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// Every command the frontend invokes by name, outside its tests.
+    fn invoked_by_the_frontend() -> std::collections::BTreeSet<String> {
+        fn walk(dir: &std::path::Path, out: &mut std::collections::BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir).expect("read frontend sources") {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if name != "__tests__" && name != "test" {
+                        walk(&path, out);
+                    }
+                } else if (name.ends_with(".ts") || name.ends_with(".tsx"))
+                    && !name.contains(".test.")
+                {
+                    out.extend(invoked_in(&std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        let mut names = Default::default();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src"),
+            &mut names,
+        );
+        names
+    }
+
+    #[test]
+    fn invoke_calls_are_found_however_they_are_written() {
+        let source = r#"
+            await invoke('goto_target', { ra })
+            const r = await invoke<string>("catalog_search", args)
+            invoke<Record<string, Array<number>>>(
+              'config_get',
+            )
+            await invokePointing<Result>('schedule_set_view_plan', plan)
+            return tauriInvoke<T>(command, args)
+            export async function invoke<T>(command: string): Promise<T> {}
+            api.invoke('not_ours')
+        "#;
+        assert_eq!(
+            invoked_in(source),
+            ["goto_target", "catalog_search", "config_get", "schedule_set_view_plan"]
+        );
+    }
+
+    /// The bug this guards against: the header's view-mode toggle and the
+    /// planner's visibility chart called commands that existed nowhere.
+    #[test]
+    fn every_command_the_frontend_invokes_is_registered_on_the_desktop() {
+        let invoked = invoked_by_the_frontend();
+        assert!(invoked.len() > 40, "found only {invoked:?}");
+        let registered = registered();
+        let missing: Vec<&String> = invoked
+            .iter()
+            .filter(|name| !registered.contains(&name.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the frontend invokes commands that are not in generate_handler!: {missing:?}"
+        );
+    }
+
+    /// Commands the frontend invokes that the web server does not answer
+    /// yet. They work on the desktop only: sessions, settings and FITS
+    /// processing use the app's database and local files. (Forge: "Extend
+    /// web API to cover imaging and session and settings commands".)
+    const NOT_ON_THE_WEB: &[&str] = &[
+        "add_telescope",
+        "config_get",
+        "config_set",
+        "imaging_cleanup",
+        "imaging_enhance",
+        "imaging_get_enhancement_methods",
+        "imaging_get_stretch_modes",
+        "imaging_plate_solve",
+        "imaging_process_fits",
+        "planning_create_session",
+        "planning_delete_session",
+        "planning_end_session",
+        "planning_get_sessions",
+        "planning_save_file",
+        "remove_telescope",
+    ];
+
+    #[test]
+    fn every_command_the_frontend_invokes_is_answered_on_the_web_or_listed() {
+        let unanswered: Vec<String> = invoked_by_the_frontend()
+            .into_iter()
+            .filter(|name| {
+                !crate::core::command_names().contains(&name.as_str())
+                    && !crate::web::OTHER_COMMANDS.contains(&name.as_str())
+            })
+            .collect();
+        assert_eq!(
+            unanswered, NOT_ON_THE_WEB,
+            "the commands the web server does not answer changed: \
+             add the command to the web server, or list it here"
+        );
     }
 }
