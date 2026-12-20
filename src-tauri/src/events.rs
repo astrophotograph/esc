@@ -18,6 +18,8 @@ pub mod event_names {
     pub const IMAGING_FRAME: &str = "imaging:frame";
 
     pub const COMMAND_RESPONSE: &str = "command:response";
+    /// The guard refused a command: `{command, rule, message, telescopeId}`.
+    pub const GUARD_REFUSED: &str = "guard:refused";
     pub const ERROR: &str = "error";
 }
 

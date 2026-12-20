@@ -18,6 +18,8 @@ use scopinator_seestar::SeestarClient;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::events::event_names;
+use crate::guard::{self, Call, GuardCtx, Rule, Verdict};
 use crate::state::{AppState, ConnectionStatus};
 
 /// Why a command did not run, or failed.
@@ -25,7 +27,8 @@ use crate::state::{AppState, ConnectionStatus};
 /// `code` is for programs, `message` for people. Codes: `invalid_params`
 /// (the payload is missing something or has the wrong type),
 /// `not_connected` (no such telescope, or it has no live connection),
-/// `device` (the command was sent and the link failed), `unknown_command`.
+/// `device` (the command was sent and the link failed), `unknown_command`,
+/// `guard_refused` (the guard did not let it run; nothing was sent).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct CommandError {
     pub code: String,
@@ -113,27 +116,102 @@ pub fn command_names() -> &'static [&'static str] {
 /// Run a command.
 ///
 /// The payload may have any of the shapes [`normalize_payload`] accepts.
-/// Nothing is sent to the telescope unless the payload reads cleanly into
-/// the command's parameters.
+/// The guard ([`crate::guard`]) sees the command first, and may refuse it
+/// or change its payload. Nothing is sent to the telescope if the guard
+/// refuses, or unless the payload reads cleanly into the command's
+/// parameters.
 pub async fn dispatch(ctx: &Ctx<'_>, name: &str, payload: Value) -> Result<Value, CommandError> {
+    dispatch_with(ctx, guard::rules(), &GuardCtx::now(), name, payload).await
+}
+
+/// [`dispatch`], with the guard's rules and its view of the world given.
+/// For tests; everything else calls [`dispatch`].
+pub async fn dispatch_with(
+    ctx: &Ctx<'_>,
+    rules: &[&dyn Rule],
+    guard_ctx: &GuardCtx,
+    name: &str,
+    payload: Value,
+) -> Result<Value, CommandError> {
     let payload = normalize_payload(payload);
+    if !COMMANDS.contains(&name) {
+        return Err(CommandError::new(
+            "unknown_command",
+            format!("Unknown command: {name}"),
+        ));
+    }
+    let call = Call {
+        name,
+        payload: &payload,
+    };
+    let payload = match guard::check_with(rules, &call, guard_ctx) {
+        Verdict::Allow => payload,
+        Verdict::Clamp(clamped) => {
+            tracing::warn!(
+                "Guard changed {name} for telescope {}: {} became {}",
+                telescope_id_of(&payload),
+                payload,
+                clamped
+            );
+            // What a rule returns is read the same way a caller's payload is
+            normalize_payload(clamped)
+        }
+        Verdict::Refuse {
+            rule,
+            message,
+            override_flag,
+        } => {
+            let telescope_id = telescope_id_of(&payload);
+            tracing::warn!("Guard refused {name} for telescope {telescope_id}: {rule}: {message}");
+            let message = match override_flag {
+                Some(flag) => {
+                    format!("Refused by {rule}: {message} (set {flag}: true to override)")
+                }
+                None => format!("Refused by {rule}: {message}"),
+            };
+            ctx.events.emit(
+                event_names::GUARD_REFUSED,
+                serde_json::json!({
+                    "command": name,
+                    "rule": rule,
+                    "message": message,
+                    "telescopeId": telescope_id,
+                }),
+            );
+            return Err(CommandError::new("guard_refused", message));
+        }
+    };
+    run(ctx, name, &payload).await
+}
+
+/// Hand a normalized payload to the command's handler.
+async fn run(ctx: &Ctx<'_>, name: &str, payload: &Value) -> Result<Value, CommandError> {
     match name {
-        "goto_target" => motion::goto_target(ctx, params(name, &payload)?).await,
-        "park_telescope" => motion::park_telescope(ctx, params(name, &payload)?).await,
-        "telescope_move" => motion::telescope_move(ctx, params(name, &payload)?).await,
-        "telescope_stop_move" => motion::telescope_stop_move(ctx, params(name, &payload)?).await,
-        "telescope_stop_goto" => motion::telescope_stop_goto(ctx, params(name, &payload)?).await,
+        "goto_target" => motion::goto_target(ctx, params(name, payload)?).await,
+        "park_telescope" => motion::park_telescope(ctx, params(name, payload)?).await,
+        "telescope_move" => motion::telescope_move(ctx, params(name, payload)?).await,
+        "telescope_stop_move" => motion::telescope_stop_move(ctx, params(name, payload)?).await,
+        "telescope_stop_goto" => motion::telescope_stop_goto(ctx, params(name, payload)?).await,
         "telescope_move_to_horizon" => {
-            motion::telescope_move_to_horizon(ctx, params(name, &payload)?).await
+            motion::telescope_move_to_horizon(ctx, params(name, payload)?).await
         }
         "telescope_set_mount_mode" => {
-            motion::telescope_set_mount_mode(ctx, params(name, &payload)?).await
+            motion::telescope_set_mount_mode(ctx, params(name, payload)?).await
         }
         _ => Err(CommandError::new(
             "unknown_command",
             format!("Unknown command: {name}"),
         )),
     }
+}
+
+/// The telescope a payload is for, for logs and events; empty when it does
+/// not say.
+fn telescope_id_of(payload: &Value) -> &str {
+    payload
+        .get("telescope_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
 }
 
 /// Read a normalized payload into a command's parameters. The error names

@@ -6,6 +6,10 @@ mod commands;
 mod core;
 mod database;
 mod events;
+// No rule exists yet, so parts of the guard are unused in this binary.
+// Remove the allow with the first rule.
+#[allow(dead_code)]
+mod guard;
 mod imaging;
 mod planning;
 mod settings;
