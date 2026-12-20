@@ -172,3 +172,23 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+#[cfg(test)]
+mod registration_tests {
+    /// The `telescope::` commands in this file's `generate_handler!`, read
+    /// from the source, are the ones in `TELESCOPE_COMMANDS`: so the parity
+    /// test over that list is a test of what the app registers.
+    #[test]
+    fn the_registered_telescope_commands_are_the_listed_ones() {
+        let source = include_str!("main.rs");
+        let start = source.find("generate_handler![").expect("generate_handler!");
+        let end = start + source[start..].find("])").expect("end of the list");
+        let registered: Vec<&str> = source[start..end]
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("telescope::"))
+            .map(|name| name.trim_end_matches(','))
+            .collect();
+        assert!(registered.len() > 30, "{registered:?}");
+        assert_eq!(registered, crate::telescope::TELESCOPE_COMMANDS);
+    }
+}

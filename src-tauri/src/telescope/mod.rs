@@ -227,9 +227,98 @@ impl TelescopeController {
     }
 }
 
+/// Every telescope command the desktop app registers with Tauri, by name.
+/// `main.rs` has a test that this is what its `generate_handler!` lists.
+#[allow(dead_code)] // read by tests only
+pub const TELESCOPE_COMMANDS: &[&str] = &[
+    "add_telescope",
+    "connect_telescope",
+    "disconnect_telescope",
+    "goto_target",
+    "park_telescope",
+    "get_telescopes",
+    "remove_telescope",
+    "discover_telescopes",
+    "get_telescope_status",
+    "telescope_move",
+    "telescope_stop_move",
+    "telescope_focus",
+    "telescope_focus_increment",
+    "telescope_auto_focus",
+    "telescope_startup",
+    "imaging_start",
+    "imaging_stop",
+    "telescope_set_gain",
+    "telescope_set_exposure",
+    "telescope_stop_goto",
+    "telescope_get_focuser_position",
+    "telescope_start_recording",
+    "telescope_stop_recording",
+    "telescope_plate_solve",
+    "telescope_reboot",
+    "telescope_start_stack",
+    "telescope_stop_stack",
+    "telescope_get_stacking_status",
+    "telescope_save_image",
+    "get_scope_settings",
+    "set_scope_settings",
+    "set_scope_location",
+    "telescope_set_mount_mode",
+    "telescope_move_to_horizon",
+    "schedule_set_view_plan",
+];
+
+/// The telescope commands that are not in the command core, and why. Any
+/// other is implemented in `crate::core` and passes through the guard.
+#[allow(dead_code)] // read by tests only
+pub const OUTSIDE_CORE: &[(&str, &str)] = &[
+    (
+        "add_telescope",
+        "writes the app's database, which the web server does not have",
+    ),
+    (
+        "get_telescopes",
+        "reads the app's database; the web server lists what is in memory",
+    ),
+    (
+        "remove_telescope",
+        "writes the app's database, which the web server does not have",
+    ),
+    (
+        "discover_telescopes",
+        "a network scan that talks to no connected telescope",
+    ),
+    (
+        "get_telescope_status",
+        "polled every few seconds; only reads, through one shared mapper",
+    ),
+    (
+        "telescope_save_image",
+        "writes a file on the desktop; the web server offers a download",
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_telescope_command_is_in_the_core_or_excused() {
+        let core = crate::core::command_names();
+        for name in TELESCOPE_COMMANDS {
+            let excused = OUTSIDE_CORE.iter().any(|(n, _)| n == name);
+            assert!(
+                core.contains(name) != excused,
+                "{name}: in the core = {}, in OUTSIDE_CORE = {excused}; \
+                 a telescope command is one or the other",
+                core.contains(name)
+            );
+        }
+        for (name, reason) in OUTSIDE_CORE {
+            assert!(TELESCOPE_COMMANDS.contains(name), "{name} is not a command");
+            assert!(!reason.is_empty(), "{name} needs a reason");
+        }
+    }
 
     #[test]
     fn a_working_view_reports_its_stage() {

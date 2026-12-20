@@ -1,9 +1,12 @@
-//! Standalone web API server — replaces the Python FastAPI backend.
+//! The web API server (`web_server`, behind esc.bcc.sh).
 //!
-//! Provides the same `/api/{command}` POST interface that the frontend
-//! expects, plus MJPEG streaming and static file serving.
+//! Provides the `/api/{command}` POST interface that the frontend expects,
+//! plus MJPEG streaming and static file serving. A telescope command is
+//! implemented once, in [`crate::core`], for this server and the desktop app
+//! alike; what is left here are the commands that live in other modules.
 
-// This module is not yet connected to main — allow dead code for future use.
+// The desktop binary compiles this module and does not serve it: there it
+// is all dead code. The `web_server` binary and the tests use it.
 #![allow(dead_code)]
 
 use axum::{
@@ -50,7 +53,7 @@ pub fn create_router(state: WebState, static_dir: Option<std::path::PathBuf>) ->
 }
 
 // ---------------------------------------------------------------------------
-// Helpers (same logic as telescope/commands.rs)
+// Helpers
 // ---------------------------------------------------------------------------
 
 fn get_client(state: &AppState, telescope_id: &str) -> Result<Arc<SeestarClient>, String> {
@@ -65,26 +68,6 @@ fn get_client(state: &AppState, telescope_id: &str) -> Result<Arc<SeestarClient>
         .client
         .clone()
         .ok_or_else(|| "No native client available".to_string())
-}
-
-fn response_to_json(
-    resp: Result<
-        scopinator_seestar::response::CommandResponse,
-        scopinator_seestar::error::SeestarError,
-    >,
-) -> Result<serde_json::Value, String> {
-    let resp = resp.map_err(|e| format!("Command failed: {e}"))?;
-    if resp.is_success() {
-        Ok(serde_json::json!({
-            "success": true,
-            "response": resp.result,
-        }))
-    } else {
-        Ok(serde_json::json!({
-            "success": false,
-            "error": resp.error.unwrap_or_else(|| format!("Error code {}", resp.code)),
-        }))
-    }
 }
 
 fn ok_json(value: serde_json::Value) -> Response {
@@ -108,51 +91,41 @@ async fn command_handler(
     Path(command): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    // A command that lives in the core answers with the core's error, which
-    // has a code as well as a message
-    if crate::core::command_names().contains(&command.as_str()) {
-        if changes_telescope(&command) {
-            info!("Web API: {} {}", command, normalize_payload(payload.clone()));
-        }
-        let ctx = crate::core::Ctx {
-            state: &state,
-            events: &crate::core::NoEvents,
-        };
-        return match crate::core::dispatch(&ctx, &command, payload).await {
-            Ok(result) => ok_json(result),
-            Err(e) => command_error_json(&e),
-        };
-    }
     match dispatch_command(&state, &command, payload).await {
         Ok(result) => ok_json(result),
-        Err(e) => err_json(&e),
+        Err(e) => command_error_json(&e),
     }
 }
 
-/// A core command's error as a response: `{ success: false, error, code }`.
-/// A refusal by the guard is 409 Conflict: the request was well formed, and
-/// the state of the world (where the Sun is) is what stands in its way.
-/// Everything else stays 400, as every error here has always been.
+/// The code of an error from a command that is not in the core. These have
+/// only ever had a message.
+const OTHER_ERROR: &str = "error";
+
+/// The status a command's error is answered with.
+///
+/// - 400: the request itself is wrong (`invalid_params`), and every error of
+///   the commands outside the core, as it has always been.
+/// - 404: no such command.
+/// - 409: the request is well formed and the state of the world stands in
+///   its way: the guard refused it (where the Sun is), the mount is parked,
+///   the telescope is not connected.
+/// - 500: anything else, which is the telescope failing or refusing.
+pub fn error_status(code: &str) -> StatusCode {
+    match code {
+        "invalid_params" | OTHER_ERROR => StatusCode::BAD_REQUEST,
+        "unknown_command" => StatusCode::NOT_FOUND,
+        "guard_refused" | "parked" | "not_connected" => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// A command's error as a response: `{ success: false, error, code }`.
 fn command_error_json(e: &crate::core::CommandError) -> Response {
-    let status = if e.code == "guard_refused" {
-        StatusCode::CONFLICT
-    } else {
-        StatusCode::BAD_REQUEST
-    };
     (
-        status,
+        error_status(&e.code),
         Json(serde_json::json!({ "success": false, "error": e.message, "code": e.code })),
     )
         .into_response()
-}
-
-/// A required numeric argument; never substitute a default for a value that
-/// moves hardware.
-fn required_f64(payload: &serde_json::Value, name: &str) -> Result<f64, String> {
-    payload
-        .get(name)
-        .and_then(|v| v.as_f64())
-        .ok_or_else(|| format!("Missing {name}"))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -211,59 +184,66 @@ fn changes_telescope(command: &str) -> bool {
         || command == "discover_telescopes")
 }
 
+/// Run one command: in the core if it is a telescope command, otherwise
+/// in the module it belongs to.
 async fn dispatch_command(
     state: &AppState,
     command: &str,
     payload: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, crate::core::CommandError> {
     let payload = normalize_payload(payload);
     if changes_telescope(command) {
         info!("Web API: {} {}", command, payload);
     }
-    // Commands that have moved to the core are implemented there, once,
-    // for this server and the desktop app alike
     if crate::core::command_names().contains(&command) {
         let ctx = crate::core::Ctx {
             state,
             events: &crate::core::NoEvents,
         };
-        return crate::core::dispatch(&ctx, command, payload)
-            .await
-            .map_err(String::from);
+        return crate::core::dispatch(&ctx, command, payload).await;
     }
-    match command {
-        // --- Telescope management ---
+    let result = match command {
+        // Finding telescopes, and the status the frontend polls
         "discover_telescopes" => cmd_discover(state).await,
         "get_telescopes" => cmd_get_telescopes(state),
-
-        // --- Mount: goto, park, jog, stop, horizon and mount mode are in the core ---
-
-        // --- Focus ---
-
-        // --- Imaging ---
+        "get_telescope_status" => cmd_get_status(state, &payload).await,
+        // A server cannot write to the user's disk; see the handler
         "telescope_save_image" => cmd_save_image(state, &payload).await,
 
-        // --- Status ---
-        "get_telescope_status" => cmd_get_status(state, &payload).await,
-
-        // --- Scheduling: schedule_set_view_plan is in the core ---
-
-        // --- Catalog ---
         "catalog_search" => cmd_catalog_search(&payload).await,
         "catalog_quick_search" => cmd_catalog_quick_search(&payload).await,
         "catalog_get_object_types" => cmd_catalog_get_object_types().await,
         "catalog_get_solar_system" => cmd_catalog_get_solar_system(&payload).await,
 
-        // --- Location ---
         "get_ip_location" => cmd_get_ip_location().await,
 
-        // --- Planning ---
         "planning_get_visibility" => cmd_planning_get_visibility(&payload).await,
         "planning_get_tonight_targets" => cmd_planning_get_tonight_targets(&payload).await,
 
-        _ => Err(format!("Unknown command: {command}")),
-    }
+        _ => {
+            return Err(crate::core::CommandError::new(
+                "unknown_command",
+                format!("Unknown command: {command}"),
+            ))
+        }
+    };
+    result.map_err(|message| crate::core::CommandError::new(OTHER_ERROR, message))
 }
+
+/// The commands this server answers outside the core.
+pub const OTHER_COMMANDS: &[&str] = &[
+    "discover_telescopes",
+    "get_telescopes",
+    "get_telescope_status",
+    "telescope_save_image",
+    "catalog_search",
+    "catalog_quick_search",
+    "catalog_get_object_types",
+    "catalog_get_solar_system",
+    "get_ip_location",
+    "planning_get_visibility",
+    "planning_get_tonight_targets",
+];
 
 // ---------------------------------------------------------------------------
 // Command implementations
@@ -544,11 +524,51 @@ mod tests {
             // the core names a member as the frontend spells it
             ("telescope_set_exposure", json!({ "telescopeId": "t1" }), "exposureMs"),
         ] {
-            let err = dispatch_command(&state, command, body).await.unwrap_err();
+            let err = dispatch_command(&state, command, body).await.unwrap_err().message;
             assert!(
                 err.contains("not found") || err.contains(missing),
                 "{command}: {err}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_command_is_in_the_core_or_named_here() {
+        // The names in OTHER_COMMANDS are the arms of the match, no more and
+        // no fewer: each is answered by something other than "unknown"
+        let state = AppState::default();
+        for command in OTHER_COMMANDS {
+            assert!(
+                !crate::core::command_names().contains(command),
+                "{command} is in the core and here"
+            );
+            // Catalog, planning and location reach outside this process
+            if !changes_telescope(command) && !command.starts_with("get_telescope") {
+                continue;
+            }
+            if let Err(e) = dispatch_command(&state, command, json!({})).await {
+                assert_ne!(e.code, "unknown_command", "{command}");
+            }
+        }
+        let err = dispatch_command(&state, "telescope_levitate", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "unknown_command");
+    }
+
+    #[test]
+    fn an_error_is_answered_with_the_status_that_fits_it() {
+        for (code, status) in [
+            ("invalid_params", 400),
+            ("error", 400),
+            ("unknown_command", 404),
+            ("guard_refused", 409),
+            ("parked", 409),
+            ("not_connected", 409),
+            ("device", 500),
+            ("anything else", 500),
+        ] {
+            assert_eq!(error_status(code).as_u16(), status, "{code}");
         }
     }
 }
