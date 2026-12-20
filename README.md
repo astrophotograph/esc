@@ -137,6 +137,26 @@ pnpm test:all          # Everything
 pnpm test:coverage     # With coverage report
 ```
 
+#### Safety guard dry run against a simulated telescope
+
+Commands that move the mount pass a guard (`src-tauri/src/guard/`): it
+refuses a goto near the Sun or outside the sky, and limits a jog. Most of
+its tests use a mock that replays a recording. One test,
+`src-tauri/tests/sim_dry_run.rs`, runs the guard against
+[sawstar-sim](https://github.com/astrophotograph/sawstar-sim), a simulated
+Seestar that slews and reports where it points: a refused goto must leave it
+where it was.
+
+```bash
+just sim-test          # builds the simulator (needs Go), then runs the test
+```
+
+The simulator's source is expected at `~/code/astro/sawstar-sim`; set
+`SAWSTAR_SIM_DIR` if it is elsewhere. To use a binary you already have, run
+`SAWSTAR_SIM=/path/to/sawstar-sim cargo test --test sim_dry_run` in
+`src-tauri`. Without `SAWSTAR_SIM` the test prints that it was skipped and
+passes, which is what happens in CI.
+
 ### Linting and Formatting
 
 ```bash

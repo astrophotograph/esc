@@ -68,6 +68,18 @@ test-ts:
 test-e2e:
     cargo test --test replay_e2e
 
+# Where the simulator's source is (a checkout of https://github.com/astrophotograph/sawstar-sim).
+sawstar_sim_dir := env_var_or_default("SAWSTAR_SIM_DIR", env_var("HOME") + "/code/astro/sawstar-sim")
+
+# Dry run of the safety guard against sawstar-sim, a simulated Seestar that
+# slews and reports where it points. Builds the simulator (needs Go) into
+# target/, then runs the one test that uses it. Without this recipe that
+# test is skipped.
+sim-test:
+    mkdir -p target/sim
+    cd {{sawstar_sim_dir}} && CGO_ENABLED=0 go build -o {{justfile_directory()}}/target/sim/sawstar-sim ./cmd/sawstar-sim
+    SAWSTAR_SIM={{justfile_directory()}}/target/sim/sawstar-sim cargo test --test sim_dry_run -- --nocapture
+
 # Vitest in watch mode.
 test-watch:
     pnpm test
