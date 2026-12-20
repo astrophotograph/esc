@@ -69,6 +69,7 @@ class ControlServer:
         self._event_schedule = self._build_event_schedule()
         self._server: asyncio.Server | None = None
         self._event_task: asyncio.Task[None] | None = None
+        self._writers: set[asyncio.StreamWriter] = set()
 
     def _build_response_map(self) -> dict[str, list[dict]]:
         """Index captured responses by method name."""
@@ -125,6 +126,7 @@ class ControlServer:
         addr = writer.get_extra_info("peername")
         logger.info("Control client connected: %s", addr)
         self.state.client_connected = True
+        self._writers.add(writer)
 
         # Start event emitter
         self._event_task = asyncio.create_task(self._emit_events(writer))
@@ -163,6 +165,7 @@ class ControlServer:
             self.state.client_connected = False
             if self._event_task:
                 self._event_task.cancel()
+            self._writers.discard(writer)
             writer.close()
 
     def _handle_request(self, request: dict) -> dict | None:
@@ -259,8 +262,11 @@ class ControlServer:
         logger.info("Control server listening on %s:%d", host, port)
 
     async def stop(self) -> None:
+        """Stop listening and drop every client that is still connected."""
         if self._server:
             self._server.close()
+            for writer in list(self._writers):
+                writer.close()
             await self._server.wait_closed()
 
 
@@ -281,6 +287,7 @@ class ImagingServer:
         self._preview_frames = self._load_frames("preview")
         self._stack_frames = self._load_frames("stack")
         self._server: asyncio.Server | None = None
+        self._writers: set[asyncio.StreamWriter] = set()
 
     def _load_frames(self, kind: str) -> list[tuple[bytes, bytes]]:
         """Load frame files of a given kind."""
@@ -298,24 +305,50 @@ class ImagingServer:
         addr = writer.get_extra_info("peername")
         logger.info("Imaging client connected: %s", addr)
         self.state.imaging_connected = True
+        self._writers.add(writer)
 
         preview_task = asyncio.create_task(self._serve_preview_loop(writer))
         stack_task = asyncio.create_task(self._serve_stack_on_demand(writer))
 
         try:
-            # Keep connection alive until client disconnects
+            # Clients such as scopinator send begin_streaming, stop_streaming and
+            # get_stacked_img on this port, one JSON object per line.
+            buffer = b""
             while True:
                 data = await reader.read(1024)
                 if not data:
                     break
+                buffer += data
+                *lines, buffer = buffer.split(b"\n")
+                for line in lines:
+                    self._handle_command(line)
         except (ConnectionResetError, BrokenPipeError):
             pass
         finally:
             self.state.imaging_connected = False
             preview_task.cancel()
             stack_task.cancel()
+            self._writers.discard(writer)
             writer.close()
             logger.info("Imaging client disconnected: %s", addr)
+
+    def _handle_command(self, line: bytes) -> None:
+        """Act on a command sent on the imaging port; anything else is ignored."""
+        try:
+            request = json.loads(line.decode("utf-8", errors="replace").strip())
+        except json.JSONDecodeError:
+            return
+        method = request.get("method") if isinstance(request, dict) else None
+        if method in STREAMING_START_METHODS:
+            self.state.is_streaming = True
+            self.stream_event.set()
+            logger.info("Streaming started (imaging port)")
+        elif method in STREAMING_STOP_METHODS:
+            self.state.is_streaming = False
+            self.stream_event.clear()
+            logger.info("Streaming stopped (imaging port)")
+        elif method in STACKED_IMAGE_METHODS:
+            self.stack_event.set()
 
     async def _serve_preview_loop(self, writer: asyncio.StreamWriter) -> None:
         """Emit preview frames in a loop while streaming is active."""
@@ -365,8 +398,11 @@ class ImagingServer:
         logger.info("Imaging server listening on %s:%d", host, port)
 
     async def stop(self) -> None:
+        """Stop listening and drop every client that is still connected."""
         if self._server:
             self._server.close()
+            for writer in list(self._writers):
+                writer.close()
             await self._server.wait_closed()
 
 

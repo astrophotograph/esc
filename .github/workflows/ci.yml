@@ -25,6 +25,28 @@ jobs:
       - run: pnpm run build
       - run: pnpm test -- --run
 
+  check-python:
+    name: Python backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      # opencv-python needs these shared libraries; slim runner images lack them.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libglib2.0-0
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # Tests marked 'hardware' need a real telescope and are deselected by
+      # default (see pyproject.toml); everything else stays on loopback.
+      - name: Pytest
+        run: uv run pytest --cov=python --cov-fail-under=60
+
   check-backend:
     name: Backend (Rust)
     needs: check-frontend

@@ -13,6 +13,7 @@ logs
 
 # Testing
 coverage/
+.coverage
 
 # Production
 dist/

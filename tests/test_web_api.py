@@ -395,9 +395,24 @@ class TestMiscEndpoints:
         assert resp.status_code == 200
         assert resp.json()["active"] is False
 
-    def test_frontend_not_built_returns_404(self, client: TestClient) -> None:
+    def test_frontend_not_built_returns_404(
+        self, client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Point at a directory that does not exist, so the result does not
+        # depend on whether dist-web/ happens to be built in this checkout.
+        monkeypatch.setattr(web_api_module, "_dist_dir", tmp_path / "missing")
         resp = client.get("/nonexistent-page")
         assert resp.status_code == 404
+        assert "not built" in resp.json()["detail"]
+
+    def test_frontend_built_serves_index_for_unknown_page(
+        self, client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "index.html").write_text("<html>esc</html>")
+        monkeypatch.setattr(web_api_module, "_dist_dir", tmp_path)
+        resp = client.get("/nonexistent-page")
+        assert resp.status_code == 200
+        assert "esc" in resp.text
 
     def test_get_ip_location_error_handled(self, client: TestClient) -> None:
         """get_ip_location should return success=False on network error."""

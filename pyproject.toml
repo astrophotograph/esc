@@ -32,6 +32,7 @@ dev = [
     "ruff>=0.6.0",
     "mypy>=1.11.0",
     "scapy>=2.5.0",
+    "pytest-asyncio>=1.5.0",
 ]
 
 [tool.ruff]
@@ -50,6 +51,11 @@ indent-style = "space"
 testpaths = ["tests"]
 python_files = "test_*.py"
 python_functions = "test_*"
+asyncio_mode = "auto"
+addopts = "-m 'not hardware'"
+markers = [
+    "hardware: needs a real telescope (TELESCOPE_HOST); deselected by default",
+]
 
 [tool.mypy]
 python_version = "3.11"

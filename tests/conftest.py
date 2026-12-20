@@ -1,5 +1,9 @@
 """
-Pytest configuration and fixtures for telescope integration tests.
+Pytest configuration and fixtures.
+
+No test talks to a real telescope unless it is marked ``hardware`` and a host is
+given: ``TELESCOPE_HOST=<ip> uv run pytest -m hardware`` (or
+``--telescope-host=<ip>``). Hardware tests are deselected by default.
 """
 import os
 import pathlib
@@ -12,23 +16,21 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "python"))
 # Also add the repo root so web_api can be imported as part of the 'python' package
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
-# Default telescope IP for integration tests
-TELESCOPE_HOST = os.environ.get("TELESCOPE_HOST", "192.168.42.41")
-TELESCOPE_PORT = int(os.environ.get("TELESCOPE_PORT", "4700"))
+from tests.fixtures_mock import mock_scope  # noqa: E402, F401
 
 
 def pytest_addoption(parser):
-    """Add command line options for integration tests."""
+    """Add command line options for hardware tests."""
     parser.addoption(
         "--telescope-host",
         action="store",
-        default=TELESCOPE_HOST,
-        help="Telescope IP address (default: 192.168.42.41)",
+        default=os.environ.get("TELESCOPE_HOST"),
+        help="IP address of a real telescope, for tests marked 'hardware' (no default)",
     )
     parser.addoption(
         "--telescope-port",
         action="store",
-        default=TELESCOPE_PORT,
+        default=int(os.environ.get("TELESCOPE_PORT", "4700")),
         type=int,
         help="Telescope port (default: 4700)",
     )
@@ -36,11 +38,14 @@ def pytest_addoption(parser):
 
 @pytest.fixture
 def telescope_host(request) -> str:
-    """Get telescope host from command line or environment."""
-    return request.config.getoption("--telescope-host")
+    """Host of the real telescope; the test is skipped when none was given."""
+    host = request.config.getoption("--telescope-host")
+    if not host:
+        pytest.skip("no real telescope given: set TELESCOPE_HOST or --telescope-host")
+    return host
 
 
 @pytest.fixture
 def telescope_port(request) -> int:
-    """Get telescope port from command line or environment."""
+    """Port of the real telescope."""
     return request.config.getoption("--telescope-port")
