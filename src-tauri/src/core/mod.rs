@@ -95,7 +95,15 @@ pub struct Ctx<'a> {
 }
 
 /// Every command name [`dispatch`] handles.
-const COMMANDS: &[&str] = &["goto_target"];
+const COMMANDS: &[&str] = &[
+    "goto_target",
+    "park_telescope",
+    "telescope_move",
+    "telescope_stop_move",
+    "telescope_stop_goto",
+    "telescope_move_to_horizon",
+    "telescope_set_mount_mode",
+];
 
 /// Every command name [`dispatch`] handles.
 pub fn command_names() -> &'static [&'static str] {
@@ -111,6 +119,16 @@ pub async fn dispatch(ctx: &Ctx<'_>, name: &str, payload: Value) -> Result<Value
     let payload = normalize_payload(payload);
     match name {
         "goto_target" => motion::goto_target(ctx, params(name, &payload)?).await,
+        "park_telescope" => motion::park_telescope(ctx, params(name, &payload)?).await,
+        "telescope_move" => motion::telescope_move(ctx, params(name, &payload)?).await,
+        "telescope_stop_move" => motion::telescope_stop_move(ctx, params(name, &payload)?).await,
+        "telescope_stop_goto" => motion::telescope_stop_goto(ctx, params(name, &payload)?).await,
+        "telescope_move_to_horizon" => {
+            motion::telescope_move_to_horizon(ctx, params(name, &payload)?).await
+        }
+        "telescope_set_mount_mode" => {
+            motion::telescope_set_mount_mode(ctx, params(name, &payload)?).await
+        }
         _ => Err(CommandError::new(
             "unknown_command",
             format!("Unknown command: {name}"),

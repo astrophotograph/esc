@@ -208,11 +208,7 @@ async fn dispatch_command(
         "connect_telescope" => cmd_connect(state, &payload).await,
         "disconnect_telescope" => cmd_disconnect(state, &payload).await,
 
-        // --- Mount ---
-        "park_telescope" => cmd_park(state, &payload).await,
-        "telescope_move" => cmd_move(state, &payload).await,
-        "telescope_stop_move" => cmd_stop_move(state, &payload).await,
-        "telescope_stop_goto" => cmd_stop_goto(state, &payload).await,
+        // --- Mount: goto, park, jog, stop, horizon and mount mode are in the core ---
 
         // --- Focus ---
         "telescope_focus" | "set_focus" => cmd_focus(state, &payload).await,
@@ -527,63 +523,6 @@ async fn cmd_disconnect(state: &AppState, payload: &serde_json::Value) -> Result
     }
 
     Ok(serde_json::json!({ "success": true }))
-}
-
-async fn cmd_park(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(client.send_command(Command::ScopePark).await)
-}
-
-async fn cmd_move(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let direction = payload
-        .get("direction")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "Missing direction".to_string())?;
-    let speed = payload.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.0);
-    let duration = payload.get("duration_sec").and_then(|v| v.as_f64()).unwrap_or(5.0);
-
-    let percent = (speed * 100.0) as i32;
-    let dur_sec = duration as i32;
-
-    // Cardinal jogs use scopinator's verified EQ-mode Direction→angle mapping
-    // (W=0, N=90, E=180, S=270). Diagonals — which the current UI doesn't emit —
-    // fall back to the interpolated heading consistent with that mapping.
-    let resp = match direction {
-        "n" => client.jog(Direction::North, 1, percent, dur_sec).await,
-        "s" => client.jog(Direction::South, 1, percent, dur_sec).await,
-        "e" => client.jog(Direction::East, 1, percent, dur_sec).await,
-        "w" => client.jog(Direction::West, 1, percent, dur_sec).await,
-        diag => {
-            let angle = match diag {
-                "nw" => 45, "ne" => 135, "se" => 225, "sw" => 315,
-                _ => return Err(format!("Unknown direction: {direction}")),
-            };
-            client
-                .send_command(Command::ScopeSpeedMove(SpeedMoveParams {
-                    angle,
-                    level: 1,
-                    dur_sec,
-                    percent,
-                }))
-                .await
-        }
-    };
-    response_to_json(resp)
-}
-
-async fn cmd_stop_move(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(client.stop_jog().await)
-}
-
-async fn cmd_stop_goto(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(
-        client.send_command(Command::IscopeStopView(Some(StopViewParams {
-            stage: StopStage::AutoGoto,
-        }))).await,
-    )
 }
 
 async fn cmd_focus(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {

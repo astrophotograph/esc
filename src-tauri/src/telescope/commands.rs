@@ -434,18 +434,16 @@ pub async fn park_telescope(
 ) -> Result<String, String> {
     tracing::info!("Park command for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(client.send_command(Command::ScopePark).await)?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "park",
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "park_telescope",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -497,50 +495,16 @@ pub async fn telescope_move(
         params.speed
     );
 
-    let speed = params.speed.unwrap_or(1.0);
-    let duration = params.duration_sec.unwrap_or(5.0);
-    let percent = (speed * 100.0) as i32;
-    let dur_sec = duration as i32;
-
-    let client = get_client(&state, &telescope_id)?;
-    // Cardinal jogs use scopinator's verified EQ-mode Direction→angle mapping
-    // (W=0, N=90, E=180, S=270). Diagonals — which the current UI doesn't emit —
-    // fall back to the interpolated heading consistent with that mapping.
-    let resp = match params.direction.as_str() {
-        "n" => client.jog(Direction::North, 1, percent, dur_sec).await,
-        "s" => client.jog(Direction::South, 1, percent, dur_sec).await,
-        "e" => client.jog(Direction::East, 1, percent, dur_sec).await,
-        "w" => client.jog(Direction::West, 1, percent, dur_sec).await,
-        diag => {
-            let angle = match diag {
-                "nw" => 45,
-                "ne" => 135,
-                "se" => 225,
-                "sw" => 315,
-                _ => return Err(format!("Unknown direction: {}", params.direction)),
-            };
-            client
-                .send_command(Command::ScopeSpeedMove(SpeedMoveParams {
-                    angle,
-                    level: 1,
-                    dur_sec,
-                    percent,
-                }))
-                .await
-        }
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
     };
-    let result = response_to_json(resp)?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "move",
-            "params": params,
-            "result": result,
-        }),
-    )?;
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_move",
+        serde_json::json!({ "telescopeId": telescope_id, "params": params }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -554,18 +518,16 @@ pub async fn telescope_stop_move(
 ) -> Result<String, String> {
     tracing::info!("Stop move command for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(client.stop_jog().await)?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "stop_move",
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_stop_move",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -889,24 +851,16 @@ pub async fn telescope_stop_goto(
 ) -> Result<String, String> {
     tracing::info!("Stop GOTO for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client
-            .send_command(Command::IscopeStopView(Some(StopViewParams {
-                stage: StopStage::AutoGoto,
-            })))
-            .await,
-    )?;
-
-    emit_event(
-        &app,
-        event_names::COMMAND_RESPONSE,
-        serde_json::json!({
-            "telescope_id": telescope_id,
-            "command": "stop_goto",
-            "result": result,
-        }),
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_stop_goto",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(serde_json::to_string(&result).unwrap())
 }
@@ -1379,8 +1333,18 @@ pub async fn telescope_move_to_horizon(
     telescope_id: String,
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Move to horizon for telescope {}", telescope_id);
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(client.send_command(Command::ScopeMoveToHorizon).await)?;
+
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_move_to_horizon",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
+
     Ok(result)
 }
 
@@ -1397,10 +1361,18 @@ pub async fn telescope_set_mount_mode(
         telescope_id,
         eq_mode
     );
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client.send_command(Command::ScopeParkMode(eq_mode)).await,
-    )?;
+
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_set_mount_mode",
+        serde_json::json!({ "telescopeId": telescope_id, "eqMode": eq_mode }),
+    )
+    .await?;
+
     Ok(result)
 }
 
