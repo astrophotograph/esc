@@ -12,8 +12,8 @@ import { KeyboardHelp } from './components/KeyboardHelp'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Toaster } from './components/ui/toaster'
 import { SolarConfirmDialog } from './components/SolarConfirmDialog'
-import { initializeTauriEvents, cleanupTauriEvents } from './services/tauriEvents'
-import { runtime, invoke } from './services/api'
+import { initializeEvents, cleanupTauriEvents } from './services/tauriEvents'
+import { invoke } from './services/api'
 import { useUIStore } from './stores/uiStore'
 import { useTelescopeStore } from './stores/telescopeStore'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
@@ -60,13 +60,12 @@ function App() {
     }
   }, [])
 
-  // Initialize Tauri event listeners
+  // Listen for backend events: Tauri events on the desktop, the web
+  // server's event stream in a browser
   useEffect(() => {
-    if (!runtime.isTauri) return
-
     // Hold the promise so the cleanup closure can always await and unlisten,
     // even when React StrictMode unmounts before the async init resolves.
-    const listenersPromise = initializeTauriEvents()
+    const listenersPromise = initializeEvents()
 
     return () => {
       listenersPromise.then(cleanupTauriEvents)

@@ -79,6 +79,7 @@ describe('tauriEvents', () => {
         EventNames.IMAGING_FRAME,
         EventNames.FOCUS_STARTED,
         EventNames.FOCUS_COMPLETE,
+        EventNames.GUARD_REFUSED,
         EventNames.ERROR,
       ]
 
@@ -760,6 +761,50 @@ describe('tauriEvents', () => {
     it('does nothing for an empty array', () => {
       expect(() => cleanupTauriEvents([])).not.toThrow()
       expect(unlisten).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('guard:refused', () => {
+    it('logs the refusal against the telescope and shows it', async () => {
+      await initializeTauriEvents()
+      emit(EventNames.GUARD_REFUSED, {
+        command: 'goto_target',
+        rule: 'goto_range',
+        message: 'Refused by goto_range: ra 30 is outside 0 to 24 hours',
+        telescopeId: 't1',
+      })
+
+      expect(lastActivity()).toMatchObject({
+        telescopeId: 't1',
+        type: 'error',
+        message: 'Refused: Refused by goto_range: ra 30 is outside 0 to 24 hours',
+      })
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variant: 'destructive',
+          description: 'Refused by goto_range: ra 30 is outside 0 to 24 hours',
+        }),
+      )
+    })
+
+    it('leaves a refusal for the Sun to the dialog that asks about the filter', async () => {
+      await initializeTauriEvents()
+      emit(EventNames.GUARD_REFUSED, {
+        command: 'goto_target',
+        rule: 'sun_avoidance',
+        message: 'Refused by sun_avoidance: 3.0 degrees from the Sun',
+        telescopeId: 't1',
+      })
+
+      expect(lastActivity()?.message).toContain('sun_avoidance')
+      expect(toast).not.toHaveBeenCalled()
+    })
+
+    it('shows nothing when toasts are off', async () => {
+      useUIStore.setState({ toastsEnabled: false })
+      await initializeTauriEvents()
+      emit(EventNames.GUARD_REFUSED, { rule: 'jog_limits', message: 'no', telescopeId: null })
+      expect(toast).not.toHaveBeenCalled()
     })
   })
 })

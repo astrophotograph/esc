@@ -1,4 +1,5 @@
-import { listen, UnlistenFn } from '@tauri-apps/api/event'
+import { listen as tauriListen, UnlistenFn } from '@tauri-apps/api/event'
+import { listen as backendListen, runtime } from './api'
 import { useTelescopeStore } from '../stores/telescopeStore'
 import { useImagingStore } from '../stores/imagingStore'
 import { useUIStore } from '../stores/uiStore'
@@ -36,6 +37,7 @@ export const EventNames = {
 
   // Generic events
   COMMAND_RESPONSE: 'command:response',
+  GUARD_REFUSED: 'guard:refused',
   ERROR: 'error',
 } as const
 
@@ -74,11 +76,29 @@ export interface GotoStartedPayload {
   dec: number
 }
 
+/** Registers a handler for a named event; resolves to what removes it. */
+type Listen = (name: string, handler: (event: { payload: unknown }) => void) => Promise<UnlistenFn>
+
 /**
  * Initialize Tauri event listeners
  * Sets up listeners for all telescope and imaging events
  */
 export async function initializeTauriEvents(): Promise<UnlistenFn[]> {
+  return registerEventHandlers(tauriListen)
+}
+
+/**
+ * Set up the same handlers wherever the app runs: over Tauri events on the
+ * desktop, over the web server's event stream in a browser.
+ */
+export async function initializeEvents(): Promise<UnlistenFn[]> {
+  if (runtime.isTauri) return initializeTauriEvents()
+  return registerEventHandlers(async (name, handler) =>
+    backendListen(name, (payload) => handler({ payload })),
+  )
+}
+
+async function registerEventHandlers(listen: Listen): Promise<UnlistenFn[]> {
   const unlisteners: UnlistenFn[] = []
 
   // Helper to check if toasts are enabled
@@ -351,6 +371,31 @@ export async function initializeTauriEvents(): Promise<UnlistenFn[]> {
     })
   )
 
+  // The safety guard refused a command (the Sun, a value out of range)
+  unlisteners.push(
+    await listen(EventNames.GUARD_REFUSED, (event) => {
+      const payload = event.payload as {
+        telescopeId?: string | null
+        command?: string
+        rule?: string
+        message?: string
+      }
+      const message = payload.message || 'A command was refused by the safety guard'
+      if (payload.telescopeId) {
+        useTelescopeStore.getState().addActivity(payload.telescopeId, 'error', `Refused: ${message}`)
+      }
+      // A refusal for the Sun is answered by a dialog that asks about a
+      // solar filter; a toast beside it would only repeat it
+      if (payload.rule !== 'sun_avoidance' && shouldShowToast()) {
+        toast({
+          title: 'Refused by the safety guard',
+          description: message,
+          variant: 'destructive',
+        })
+      }
+    })
+  )
+
   // Error events
   unlisteners.push(
     await listen(EventNames.ERROR, (event) => {
@@ -368,7 +413,7 @@ export async function initializeTauriEvents(): Promise<UnlistenFn[]> {
     })
   )
 
-  console.log('Tauri event listeners initialized')
+  console.log('Event listeners initialized')
   return unlisteners
 }
 
