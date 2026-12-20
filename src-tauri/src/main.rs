@@ -6,8 +6,7 @@ mod commands;
 mod core;
 mod database;
 mod events;
-// Parts of the guard are used only by the library's tests (`check`,
-// `Rule::name`) or by rules still to come (`GuardCtx::now`).
+// `guard::check` is used only by the library's tests
 #[allow(dead_code)]
 mod guard;
 mod imaging;

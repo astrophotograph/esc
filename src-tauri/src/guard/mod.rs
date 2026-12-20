@@ -12,6 +12,7 @@
 //! The rules are in the submodules; [`rules`] lists them in order.
 
 pub mod ranges;
+pub mod sun;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -63,7 +64,9 @@ pub trait Rule: Send + Sync {
 
 /// The rules every command is checked against, in order.
 pub fn rules() -> &'static [&'static dyn Rule] {
-    static RULES: [&dyn Rule; 2] = [&ranges::GotoRange, &ranges::JogLimits];
+    // The range rules first: the Sun rule may then take a coordinate to
+    // be a coordinate
+    static RULES: [&dyn Rule; 3] = [&ranges::GotoRange, &ranges::JogLimits, &sun::SunAvoidance];
     &RULES
 }
 
@@ -206,7 +209,7 @@ mod tests {
     #[test]
     fn the_real_rules_are_the_ones_listed() {
         let names: Vec<&str> = rules().iter().map(|r| r.name()).collect();
-        assert_eq!(names, ["goto_range", "jog_limits"]);
+        assert_eq!(names, ["goto_range", "jog_limits", "sun_avoidance"]);
         // and `check` is the one that uses them
         let payload = json!({ "ra": 99.0, "dec": 0.0 });
         let call = Call {

@@ -267,7 +267,10 @@ pub(crate) fn altitude_azimuth(ra_hours: f64, dec_deg: f64, lat: f64, lst_hours:
 // Sun, Moon, Planet positions
 // ---------------------------------------------------------------------------
 
-fn calculate_sun_position(now: chrono::DateTime<Utc>) -> CatalogObject {
+/// Where the Sun is at `now`: right ascension in hours (0 to 24) and
+/// declination in degrees, of date. Good to a few hundredths of a degree.
+/// The guard uses this to keep the telescope off the Sun.
+pub fn sun_ra_dec(now: chrono::DateTime<Utc>) -> (f64, f64) {
     let j2000 = Utc.with_ymd_and_hms(2000, 1, 1, 12, 0, 0).unwrap();
     let jd = (now - j2000).num_seconds() as f64 / 86400.0 + 2451545.0;
     let t = (jd - 2451545.0) / 36525.0;
@@ -290,6 +293,14 @@ fn calculate_sun_position(now: chrono::DateTime<Utc>) -> CatalogObject {
         ra += 360.0;
     }
     let dec = (epsilon_rad.sin() * lambda_rad.sin()).asin().to_degrees();
+
+    (ra / 15.0, dec)
+}
+
+fn calculate_sun_position(now: chrono::DateTime<Utc>) -> CatalogObject {
+    // The catalog holds right ascension in degrees
+    let (ra_hours, dec) = sun_ra_dec(now);
+    let ra = ra_hours * 15.0;
 
     CatalogObject {
         id: "sun".to_string(),

@@ -11,6 +11,7 @@
 //! server has nowhere to send them yet.
 
 pub mod motion;
+pub mod schedule;
 
 use std::sync::Arc;
 
@@ -106,6 +107,7 @@ const COMMANDS: &[&str] = &[
     "telescope_stop_goto",
     "telescope_move_to_horizon",
     "telescope_set_mount_mode",
+    "schedule_set_view_plan",
 ];
 
 /// Every command name [`dispatch`] handles.
@@ -198,6 +200,7 @@ async fn run(ctx: &Ctx<'_>, name: &str, payload: &Value) -> Result<Value, Comman
         "telescope_set_mount_mode" => {
             motion::telescope_set_mount_mode(ctx, params(name, payload)?).await
         }
+        "schedule_set_view_plan" => schedule::set_view_plan(ctx, params(name, payload)?).await,
         _ => Err(CommandError::new(
             "unknown_command",
             format!("Unknown command: {name}"),

@@ -235,8 +235,7 @@ async fn dispatch_command(
         // --- Status ---
         "get_telescope_status" => cmd_get_status(state, &payload).await,
 
-        // --- Scheduling ---
-        "schedule_set_view_plan" => cmd_set_view_plan(state, &payload).await,
+        // --- Scheduling: schedule_set_view_plan is in the core ---
 
         // --- Catalog ---
         "catalog_search" => cmd_catalog_search(&payload).await,
@@ -736,41 +735,6 @@ async fn cmd_get_status(state: &AppState, payload: &serde_json::Value) -> Result
     status.goto_error = state.goto_errors.read().get(&telescope_id).cloned();
 
     serde_json::to_value(status).map_err(|e| e.to_string())
-}
-
-async fn cmd_set_view_plan(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-
-    let plan = payload
-        .get("plan")
-        .cloned()
-        .ok_or_else(|| "Missing plan".to_string())?;
-
-    if plan
-        .get("list")
-        .and_then(|l| l.as_array())
-        .map(|a| a.is_empty())
-        .unwrap_or(true)
-    {
-        return Err("Plan has no targets".to_string());
-    }
-
-    let plan: ViewPlan =
-        serde_json::from_value(plan).map_err(|e| format!("Invalid plan: {e}"))?;
-
-    let resp = client
-        .send_command(Command::SetViewPlan(Box::new(plan)))
-        .await
-        .map_err(|e| format!("Command failed: {e}"))?;
-
-    let code = resp.code;
-    let message = crate::telescope::view_plan_message(code);
-
-    Ok(serde_json::json!({
-        "success": code == 0,
-        "code": code,
-        "message": message,
-    }))
 }
 
 async fn cmd_get_ip_location() -> Result<serde_json::Value, String> {

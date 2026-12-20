@@ -401,6 +401,9 @@ pub async fn goto_target(
     state: State<'_, AppState>,
     telescope_id: String,
     params: GotoParams,
+    // `true` says a solar filter is fitted: the guard's Sun rule needs it
+    // for a goto near the Sun
+    confirmed_solar: Option<bool>,
 ) -> Result<String, String> {
     tracing::info!(
         "GOTO command for telescope {}: {} (RA: {}h, Dec: {}°)",
@@ -418,7 +421,11 @@ pub async fn goto_target(
     let result = crate::core::dispatch(
         &ctx,
         "goto_target",
-        serde_json::json!({ "telescopeId": telescope_id, "params": params }),
+        serde_json::json!({
+            "telescopeId": telescope_id,
+            "params": params,
+            "confirmedSolar": confirmed_solar.unwrap_or(false),
+        }),
     )
     .await?;
 
@@ -1410,33 +1417,25 @@ pub async fn schedule_set_view_plan(
     state: State<'_, AppState>,
     telescope_id: String,
     plan: serde_json::Value,
+    // `true` says a solar filter is fitted, for a plan with a target near
+    // the Sun
+    confirmed_solar: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     tracing::info!("schedule_set_view_plan for telescope {}", telescope_id);
 
-    if plan
-        .get("list")
-        .and_then(|l| l.as_array())
-        .map(|a| a.is_empty())
-        .unwrap_or(true)
-    {
-        return Err("Plan has no targets".to_string());
-    }
-
-    let plan: ViewPlan =
-        serde_json::from_value(plan).map_err(|e| format!("Invalid plan: {e}"))?;
-
-    let client = get_client(&state, &telescope_id)?;
-    let resp = client
-        .send_command(Command::SetViewPlan(Box::new(plan)))
-        .await
-        .map_err(|e| format!("Command failed: {e}"))?;
-
-    let code = resp.code;
-    let message = crate::telescope::view_plan_message(code);
-
-    Ok(serde_json::json!({
-        "success": code == 0,
-        "code": code,
-        "message": message,
-    }))
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "schedule_set_view_plan",
+        serde_json::json!({
+            "telescopeId": telescope_id,
+            "plan": plan,
+            "confirmedSolar": confirmed_solar.unwrap_or(false),
+        }),
+    )
+    .await?;
+    Ok(result)
 }
