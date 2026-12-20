@@ -1,0 +1,241 @@
+{
+  "cases": [
+    {
+      "expect": {
+        "tauri": {
+          "ok": {
+            "balanceSensor": null,
+            "batteryPercent": 31.0,
+            "connected": true,
+            "dec": null,
+            "dewHeaterPower": null,
+            "focusPosition": 1236,
+            "freeMb": null,
+            "gain": 200,
+            "gotoError": null,
+            "humidityPercent": null,
+            "isGoto": false,
+            "isTracking": true,
+            "mountType": "Alt-Az",
+            "ra": null,
+            "stackedFrame": null,
+            "stage": "Idle",
+            "targetName": "M 44",
+            "temperatureC": 45.29999923706055,
+            "totalMb": null,
+            "viewState": "cancel"
+          }
+        },
+        "web": {
+          "body": {
+            "balanceSensor": null,
+            "batteryPercent": 31.0,
+            "connected": true,
+            "dec": null,
+            "dewHeaterPower": null,
+            "focusPosition": 1236,
+            "freeMb": null,
+            "gain": 200,
+            "gotoError": null,
+            "humidityPercent": null,
+            "isGoto": false,
+            "isTracking": true,
+            "mountType": "Alt-Az",
+            "ra": null,
+            "stackedFrame": null,
+            "stage": "Idle",
+            "targetName": "M 44",
+            "temperatureC": 45.29999923706055,
+            "totalMb": null,
+            "viewState": "cancel"
+          },
+          "status": 200
+        }
+      },
+      "name": "connected_s30_fw706_small",
+      "telescope": {
+        "session": "s30_fw706_small",
+        "state": "connected"
+      }
+    },
+    {
+      "expect": {
+        "tauri": {
+          "ok": {
+            "balanceSensor": null,
+            "batteryPercent": 15.0,
+            "connected": true,
+            "dec": null,
+            "dewHeaterPower": null,
+            "focusPosition": 1236,
+            "freeMb": null,
+            "gain": 200,
+            "gotoError": null,
+            "humidityPercent": null,
+            "isGoto": false,
+            "isTracking": true,
+            "mountType": "Alt-Az",
+            "ra": null,
+            "stackedFrame": null,
+            "stage": "Stack",
+            "targetName": "M44",
+            "temperatureC": 59.900001525878906,
+            "totalMb": null,
+            "viewState": "working"
+          }
+        },
+        "web": {
+          "body": {
+            "balanceSensor": null,
+            "batteryPercent": 15.0,
+            "connected": true,
+            "dec": null,
+            "dewHeaterPower": null,
+            "focusPosition": 1236,
+            "freeMb": null,
+            "gain": 200,
+            "gotoError": null,
+            "humidityPercent": null,
+            "isGoto": false,
+            "isTracking": true,
+            "mountType": "Alt-Az",
+            "ra": null,
+            "stackedFrame": null,
+            "stage": "Stack",
+            "targetName": "M44",
+            "temperatureC": 59.900001525878906,
+            "totalMb": null,
+            "viewState": "working"
+          },
+          "status": 200
+        }
+      },
+      "name": "connected_s30_fw706_a",
+      "telescope": {
+        "session": "s30_fw706_a",
+        "state": "connected"
+      }
+    },
+    {
+      "expect": {
+        "tauri": {
+          "ok": {
+            "balanceSensor": null,
+            "batteryPercent": 69.0,
+            "connected": true,
+            "dec": null,
+            "dewHeaterPower": null,
+            "focusPosition": 1517,
+            "freeMb": null,
+            "gain": 80,
+            "gotoError": null,
+            "humidityPercent": null,
+            "isGoto": false,
+            "isTracking": false,
+            "mountType": "Equatorial",
+            "ra": null,
+            "stackedFrame": null,
+            "stage": "ContinuousExposure",
+            "targetName": null,
+            "temperatureC": 61.5,
+            "totalMb": null,
+            "viewState": "working"
+          }
+        },
+        "web": {
+          "body": {
+            "balanceSensor": null,
+            "batteryPercent": 69.0,
+            "connected": true,
+            "dec": null,
+            "dewHeaterPower": null,
+            "focusPosition": 1517,
+            "freeMb": null,
+            "gain": 80,
+            "gotoError": null,
+            "humidityPercent": null,
+            "isGoto": false,
+            "isTracking": false,
+            "mountType": "Equatorial",
+            "ra": null,
+            "stackedFrame": null,
+            "stage": "ContinuousExposure",
+            "targetName": null,
+            "temperatureC": 61.5,
+            "totalMb": null,
+            "viewState": "working"
+          },
+          "status": 200
+        }
+      },
+      "name": "connected_s50_fw670_a",
+      "telescope": {
+        "session": "s50_fw670_a",
+        "state": "connected"
+      }
+    },
+    {
+      "expect": {
+        "tauri": {
+          "ok": {
+            "balanceSensor": null,
+            "batteryPercent": null,
+            "connected": false,
+            "dec": null,
+            "dewHeaterPower": null,
+            "focusPosition": null,
+            "freeMb": null,
+            "gain": null,
+            "gotoError": null,
+            "humidityPercent": null,
+            "isGoto": null,
+            "isTracking": null,
+            "mountType": null,
+            "ra": null,
+            "stackedFrame": null,
+            "stage": null,
+            "targetName": null,
+            "temperatureC": null,
+            "totalMb": null,
+            "viewState": null
+          }
+        },
+        "web": {
+          "body": {
+            "code": "error",
+            "error": "Telescope not connected",
+            "success": false
+          },
+          "status": 400
+        }
+      },
+      "name": "known_but_not_connected",
+      "telescope": {
+        "state": "disconnected"
+      }
+    },
+    {
+      "expect": {
+        "tauri": {
+          "err": "Telescope not found"
+        },
+        "web": {
+          "body": {
+            "code": "error",
+            "error": "Telescope t1 not found",
+            "success": false
+          },
+          "status": 400
+        }
+      },
+      "name": "unknown_telescope",
+      "telescope": {
+        "state": "absent"
+      }
+    }
+  ],
+  "command": "get_telescope_status",
+  "request": {
+    "telescopeId": "t1"
+  }
+}
