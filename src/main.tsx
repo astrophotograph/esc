@@ -1,17 +1,35 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import App from './App'
 import './styles/globals.css'
-import { ThemeProvider } from './contexts/ThemeContext'
-import { initializeFontScaling } from './hooks/useFontScaling'
+import { matchObsPath } from './pages/obsPath'
 
-// Initialize font scaling early to prevent flash of unstyled content
-initializeFontScaling();
+const root = ReactDOM.createRoot(document.getElementById('root')!)
+const obs = matchObsPath(window.location.pathname)
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ThemeProvider>
-      <App />
-    </ThemeProvider>
-  </React.StrictMode>,
-)
+if (obs) {
+  // /obs/<telescope id>: the picture alone, for an OBS browser source. The
+  // application (its stores, events and toasts) is not loaded at all.
+  void import('./pages/ObsPage').then(({ ObsPage }) => {
+    root.render(
+      <React.StrictMode>
+        <ObsPage telescopeId={obs.telescopeId} />
+      </React.StrictMode>,
+    )
+  })
+} else {
+  void Promise.all([
+    import('./App'),
+    import('./contexts/ThemeContext'),
+    import('./hooks/useFontScaling'),
+  ]).then(([{ default: App }, { ThemeProvider }, { initializeFontScaling }]) => {
+    // Initialize font scaling early to prevent flash of unstyled content
+    initializeFontScaling()
+    root.render(
+      <React.StrictMode>
+        <ThemeProvider>
+          <App />
+        </ThemeProvider>
+      </React.StrictMode>,
+    )
+  })
+}

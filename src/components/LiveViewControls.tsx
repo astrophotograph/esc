@@ -6,13 +6,16 @@
  * and any other tab follow.
  */
 import { useMemo, useState } from 'react'
-import { RotateCcw, X } from 'lucide-react'
+import { Link2, RotateCcw, X } from 'lucide-react'
 import { defaultRgbView, stretchedHistogram, type Stretch, type View } from 'stretchinator'
 import { CurveEditor } from 'stretchinator/react'
 import { Button } from './ui/button'
 import { Label } from './ui/label'
 import { Slider } from './ui/slider'
 import { Switch } from './ui/switch'
+import { toast } from '../hooks/useToast'
+import { obsLink } from '../pages/obsPath'
+import { runtime } from '../services/api'
 import {
   channelIds,
   stretchesFor,
@@ -208,6 +211,17 @@ export function LiveViewControls({ telescopeId, onClose, className = '' }: LiveV
       return { ...shared, linked }
     })
 
+  // The address of the page that shows only this picture, for an OBS browser source
+  const copyObsLink = async () => {
+    const link = obsLink(telescopeId, runtime.isTauri, window.location.origin)
+    try {
+      await navigator.clipboard.writeText(link)
+      toast({ title: 'OBS link copied', description: link })
+    } catch {
+      toast({ title: 'Could not copy', description: link })
+    }
+  }
+
   return (
     <div
       className={`flex flex-col bg-card/90 backdrop-blur border border-border rounded-lg text-foreground ${className}`}
@@ -218,6 +232,15 @@ export function LiveViewControls({ telescopeId, onClose, className = '' }: LiveV
       <div className="flex items-center justify-between px-3 py-2 border-b border-border">
         <span className="text-sm font-medium">Stretch and curves</span>
         <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            title="Copy OBS link"
+            onClick={copyObsLink}
+          >
+            <Link2 className="h-4 w-4" />
+          </Button>
           <Button
             variant="ghost"
             size="icon"

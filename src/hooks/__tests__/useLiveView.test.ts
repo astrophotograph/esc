@@ -148,6 +148,25 @@ describe('LiveViewClient', () => {
     expect(Object.keys(second.planes)).toEqual(['L'])
   })
 
+  it('drops the frame when the server no longer has one, and takes the next', async () => {
+    server.frame = { status: 200, etag: '"a-1"', body: payload(3, 0.1) }
+    client.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.getState().frame).not.toBeNull()
+
+    // The server restarted: no frame yet
+    server.frame = { status: 204 }
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(client.getState().frame).toBeNull()
+
+    // Its first frame, with an ETag from the new run
+    server.frame = { status: 200, etag: '"b-1"', body: payload(3, 0.1) }
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(client.getState().frame!.etag).toBe('"b-1"')
+    // asked without If-None-Match: there was nothing to compare with
+    expect(server.frames().at(-1)!.ifNoneMatch).toBeNull()
+  })
+
   it('drops the frame after the server has failed five times in a row', async () => {
     server.frame = { status: 200, etag: '"a-1"', body: payload(3, 0.1) }
     client.start()

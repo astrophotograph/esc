@@ -46,6 +46,24 @@ answers:
 These are as open as the rest: anyone who can reach the server can read the
 picture and change the view.
 
+#### Showing the picture in OBS
+
+`http://<server-ip>:9846/obs/<telescope id>` is a page with the picture and
+nothing else: the same frame the control page shows, through the same stretch
+and curves, on black, filling the window. Add it to OBS as a Browser source at
+the size of your canvas (1920x1080, 2560x1440, ...). "Copy OBS link" in the
+control page's Stretch and curves panel puts the address on the clipboard.
+
+- What you change in the panel shows in OBS within about a second, with no
+  reload. The page only reads; it never changes the view.
+- `/obs` without an id shows the telescope that is connected, when exactly one
+  is.
+- It can be left running: with no telescope, no frame yet, or the server
+  restarting, it is black and fills in again by itself.
+- The page is served by the web server. The desktop app on its own does not
+  serve it; run the web server beside it (the link copied from the desktop app
+  points at port 9846 on the same machine).
+
 The `esc-web` `.deb` of earlier releases packaged the previous Python backend
 and is no longer built.
 

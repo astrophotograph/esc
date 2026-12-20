@@ -168,8 +168,13 @@ export class LiveViewClient {
       cache: 'no-store',
       headers: current ? { 'If-None-Match': current.etag } : undefined,
     })
-    // 304: nothing new. 204: the telescope has not sent a frame yet.
-    if (response.status === 304 || response.status === 204) return
+    // 304: nothing new
+    if (response.status === 304) return
+    // 204: the server has no frame (yet, or again after a restart)
+    if (response.status === 204) {
+      if (current) this.set({ frame: null })
+      return
+    }
     if (!response.ok) throw new Error(`frame: ${response.status}`)
     const etag = response.headers.get('ETag') ?? `${Date.now()}`
     if (current && current.etag === etag) return

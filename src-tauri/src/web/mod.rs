@@ -43,9 +43,16 @@ pub fn create_router(state: WebState, static_dir: Option<std::path::PathBuf>) ->
         .with_state(state);
 
     let router = if let Some(dir) = static_dir {
+        // /obs/<telescope id> is a page of the frontend, not a file: the
+        // frontend reads the address and shows the picture alone.
+        let index = tower_http::services::ServeFile::new(dir.join("index.html"));
         let serve_dir = tower_http::services::ServeDir::new(dir)
             .append_index_html_on_directories(true);
-        router.fallback_service(serve_dir)
+        router
+            .route_service("/obs", index.clone())
+            .route_service("/obs/", index.clone())
+            .route_service("/obs/*telescope_id", index)
+            .fallback_service(serve_dir)
     } else {
         router
     };
@@ -580,6 +587,45 @@ pub async fn start_web_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_obs_page_is_the_index_document_whatever_telescope_it_names() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let dir = std::env::temp_dir().join(format!("esc-static-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("index.html"), "<html>the frontend</html>").unwrap();
+        std::fs::write(dir.join("assets/app.js"), "// script").unwrap();
+
+        let get = |static_dir: Option<std::path::PathBuf>, path: &'static str| async move {
+            let response = create_router(Arc::new(AppState::default()), static_dir)
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8_lossy(&body).into_owned())
+        };
+
+        for path in ["/obs", "/obs/", "/obs/anything", "/obs/seestar%201", "/obs/anything/"] {
+            let (status, body) = get(Some(dir.clone()), path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(body, "<html>the frontend</html>", "{path}");
+        }
+        // Files are still files, and other unknown paths are still not found
+        let (status, body) = get(Some(dir.clone()), "/assets/app.js").await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "// script"));
+        let (status, _) = get(Some(dir.clone()), "/observe").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // Without a frontend to serve there is no page
+        let (status, _) = get(None, "/obs/anything").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn actions_are_logged_and_polled_queries_are_not() {
