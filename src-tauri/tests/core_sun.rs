@@ -311,7 +311,7 @@ async fn the_web_api_refuses_the_sun_as_it_is_now() {
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     let response = router
         .clone()
         .oneshot(post(
@@ -323,7 +323,7 @@ async fn the_web_api_refuses_the_sun_as_it_is_now() {
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     assert!(pointing(&server).is_empty(), "{:?}", pointing(&server));
 
     let response = router

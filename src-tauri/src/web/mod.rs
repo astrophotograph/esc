@@ -110,10 +110,42 @@ async fn command_handler(
     Path(command): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
+    // A command that lives in the core answers with the core's error, which
+    // has a code as well as a message
+    if crate::core::command_names().contains(&command.as_str()) {
+        if changes_telescope(&command) {
+            info!("Web API: {} {}", command, normalize_payload(payload.clone()));
+        }
+        let ctx = crate::core::Ctx {
+            state: &state,
+            events: &crate::core::NoEvents,
+        };
+        return match crate::core::dispatch(&ctx, &command, payload).await {
+            Ok(result) => ok_json(result),
+            Err(e) => command_error_json(&e),
+        };
+    }
     match dispatch_command(&state, &command, payload).await {
         Ok(result) => ok_json(result),
         Err(e) => err_json(&e),
     }
+}
+
+/// A core command's error as a response: `{ success: false, error, code }`.
+/// A refusal by the guard is 409 Conflict: the request was well formed, and
+/// the state of the world (where the Sun is) is what stands in its way.
+/// Everything else stays 400, as every error here has always been.
+fn command_error_json(e: &crate::core::CommandError) -> Response {
+    let status = if e.code == "guard_refused" {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (
+        status,
+        Json(serde_json::json!({ "success": false, "error": e.message, "code": e.code })),
+    )
+        .into_response()
 }
 
 /// A required numeric argument; never substitute a default for a value that
