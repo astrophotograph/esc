@@ -45,6 +45,7 @@ export default defineConfig(({ mode }) => ({
             '/stream': { target: webApiTarget, changeOrigin: true },
             '/snapshot': { target: webApiTarget, changeOrigin: true },
             '/frame': { target: webApiTarget, changeOrigin: true },
+            '/view': { target: webApiTarget, changeOrigin: true },
             '/download': { target: webApiTarget, changeOrigin: true },
           }
         : undefined,

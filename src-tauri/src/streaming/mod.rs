@@ -35,6 +35,14 @@ pub fn create_router() -> Router<Arc<AppState>> {
         .route("/stream/:telescope_id", get(stream_handler))
         .route("/snapshot/:telescope_id", get(snapshot_handler))
         .route("/frame/:telescope_id", get(frame::frame_handler))
+        .route(
+            "/view/:telescope_id",
+            get(crate::view::get_view_handler).put(crate::view::put_view_handler),
+        )
+        .route(
+            "/view/:telescope_id/events",
+            get(crate::view::view_events_handler),
+        )
         .route("/test-pattern", get(test_pattern_handler))
         .route("/test-mjpeg", get(test_mjpeg_stream))
         .route("/health", get(health_check))
@@ -494,7 +502,10 @@ pub async fn start_streaming_server(
     state: Arc<AppState>,
     port: u16,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let app = create_router().with_state(state);
+    // The desktop page is another origin, and its PUT /view asks first
+    let app = create_router()
+        .with_state(state)
+        .layer(tower_http::cors::CorsLayer::permissive());
 
     let addr = format!("0.0.0.0:{}", port);
     info!("Starting streaming server on {}", addr);

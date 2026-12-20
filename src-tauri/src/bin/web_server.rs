@@ -29,9 +29,14 @@ async fn main() {
     let db_path = data_dir.join("eesc.db");
     tracing::info!("Database: {:?}", db_path);
 
-    let db = Database::new(db_path).expect("Failed to open database");
+    let db = Database::new(db_path.clone()).expect("Failed to open database");
 
     let app_state = AppState::default();
+    // Views are stored through a connection of their own
+    match Database::new(db_path) {
+        Ok(view_db) => app_state.views.persist_to(view_db),
+        Err(e) => tracing::warn!("Views will not be kept across restarts: {e}"),
+    }
 
     let pem = settings::resolve_interop_pem(&db);
     if pem.is_none() {

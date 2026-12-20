@@ -27,11 +27,24 @@ The server must be on the same subnet as the telescope for discovery to find it.
 |---|---|
 | `ESC_STATIC_DIR` | Directory of the built frontend. Unset, only the API is served. |
 | `SEESTAR_INTEROP_PEM` | Path to the interop key for the Seestar verification handshake. |
-| `XDG_DATA_HOME` | Where `com.erewhon.esc/eesc.db` (saved telescopes, settings) is kept. |
+| `XDG_DATA_HOME` | Where `com.erewhon.esc/eesc.db` (saved telescopes, settings, views) is kept. |
 
 `deploy/incus/esc.service` is a systemd unit for running it as a service. The
 server has no authentication of its own: put it behind a proxy that does if
 the network is not trusted.
+
+Besides the API under `/api`, the server (and the desktop app, on port 9847)
+answers:
+
+| Route | What it is |
+|---|---|
+| `GET /snapshot/:telescope_id`, `GET /stream/:telescope_id` | The current frame as a JPEG, and as an MJPEG stream, stretched on the server. |
+| `GET /frame/:telescope_id` | The current frame, linear, as a processinator display payload, for stretching in the browser. `ETag` and `If-None-Match` make polling cheap. |
+| `GET` / `PUT /view/:telescope_id` | How that telescope's picture is shown (per-channel stretch and curves, colour): `{version, view}`, the view in stretchinator's shape. Kept in `eesc.db`. |
+| `GET /view/:telescope_id/events` | Server-Sent Events: a `view` event on connect and after every `PUT`. |
+
+These are as open as the rest: anyone who can reach the server can read the
+picture and change the view.
 
 The `esc-web` `.deb` of earlier releases packaged the previous Python backend
 and is no longer built.

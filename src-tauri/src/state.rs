@@ -21,6 +21,8 @@ pub struct AppState {
     /// The newest linear frame of each telescope, for `GET /frame/:id`
     /// (see `streaming::frame`).
     pub frames: Arc<crate::streaming::frame::FrameCache>,
+    /// How each telescope's picture is shown (see `view`).
+    pub views: Arc<crate::view::ViewStore>,
 }
 
 impl Default for AppState {
@@ -32,6 +34,7 @@ impl Default for AppState {
             goto_errors: Default::default(),
             bus: crate::core::events::new_bus(),
             frames: Default::default(),
+            views: Default::default(),
         }
     }
 }
@@ -98,6 +101,7 @@ impl Clone for AppState {
             goto_errors: Arc::clone(&self.goto_errors),
             bus: self.bus.clone(),
             frames: Arc::clone(&self.frames),
+            views: Arc::clone(&self.views),
         }
     }
 }

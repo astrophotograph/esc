@@ -13,6 +13,7 @@ pub mod streaming;
 pub mod stretch;
 pub mod settings;
 pub mod telescope;
+pub mod view;
 pub mod web;
 
 #[cfg(test)]

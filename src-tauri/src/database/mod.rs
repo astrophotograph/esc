@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
 
-use models::{Equipment, Image, ObservationLog, Session, Telescope};
+use models::{Equipment, Image, ObservationLog, Session, StoredView, Telescope};
 
 /// Database manager for persistent storage
 pub struct Database {
@@ -144,6 +144,17 @@ impl Database {
             "CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            )",
+            [],
+        )?;
+
+        // How each telescope's picture is shown (see `crate::view`)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS telescope_views (
+                telescope_id TEXT PRIMARY KEY,
+                view TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
             )",
             [],
         )?;
@@ -532,6 +543,43 @@ impl Database {
     pub fn delete_image(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock();
         conn.execute("DELETE FROM images WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // View operations
+
+    /// The stored view of a telescope, as its JSON and its version.
+    pub fn get_view(&self, telescope_id: &str) -> Result<Option<(String, u64)>> {
+        Ok(self.get_stored_view(telescope_id)?.map(|v| (v.view, v.version)))
+    }
+
+    /// The stored view of a telescope, with when it was stored.
+    pub fn get_stored_view(&self, telescope_id: &str) -> Result<Option<StoredView>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT view, version, updated_at FROM telescope_views WHERE telescope_id = ?1",
+        )?;
+        let mut rows = stmt.query(params![telescope_id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let updated_at: String = row.get(2)?;
+        Ok(Some(StoredView {
+            telescope_id: telescope_id.to_string(),
+            view: row.get(0)?,
+            version: row.get::<_, i64>(1)? as u64,
+            updated_at: updated_at.parse()?,
+        }))
+    }
+
+    /// Store the view of a telescope, replacing the one before.
+    pub fn save_view(&self, telescope_id: &str, view_json: &str, version: u64) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO telescope_views (telescope_id, view, version, updated_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![telescope_id, view_json, version as i64, chrono::Utc::now().to_rfc3339()],
+        )?;
         Ok(())
     }
 }

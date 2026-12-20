@@ -84,3 +84,14 @@ pub struct Image {
     pub plate_solve_ra: Option<f64>,
     pub plate_solve_dec: Option<f64>,
 }
+
+/// How a telescope's picture is shown, as stored (see `crate::view`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredView {
+    pub telescope_id: String,
+    /// The view as JSON, in stretchinator's shape.
+    pub view: String,
+    /// How many times a view has been stored for this telescope.
+    pub version: u64,
+    pub updated_at: DateTime<Utc>,
+}

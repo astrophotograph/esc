@@ -16,6 +16,7 @@ mod state;
 mod streaming;
 mod stretch;
 mod telescope;
+mod view;
 mod web;
 
 use tauri::Manager;
@@ -117,10 +118,16 @@ fn main() {
             let db_path = app_dir.join("eesc.db");
             tracing::info!("Database path: {:?}", db_path);
 
-            let db = database::Database::new(db_path).expect("Failed to initialize database");
+            let db = database::Database::new(db_path.clone())
+                .expect("Failed to initialize database");
 
             // Resolve interop PEM from env var or DB, warn if missing
             let app_state = app.state::<state::AppState>();
+            // Views are stored through a connection of their own
+            match database::Database::new(db_path) {
+                Ok(view_db) => app_state.views.persist_to(view_db),
+                Err(e) => tracing::warn!("Views will not be kept across restarts: {e}"),
+            }
             let pem = settings::resolve_interop_pem(&db);
             if pem.is_none() {
                 tracing::warn!(
