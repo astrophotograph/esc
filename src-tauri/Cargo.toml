@@ -36,6 +36,10 @@ iana-time-zone = "0.1"
 
 # Image processing (stretch pipeline)
 image = "0.25"
+# Image processing shared with Astra: normalization, white balance, gradient
+# removal, the MTF stretch, FITS reading. Pinned to a commit; it is public
+# on GitHub and on the forge (code.bcc.sh/astrophotograph/processinator-rs).
+processinator = { git = "https://github.com/astrophotograph/processinator-rs.git", rev = "24b33090a3a57941dce8826062a92910604191f2" }
 rayon = "1"
 fitrs = "0.5"
 
