@@ -15,7 +15,6 @@ use axum::{
 };
 use scopinator_seestar::command::Command;
 use scopinator_seestar::SeestarClient;
-use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
@@ -236,17 +235,12 @@ async fn dispatch_command(
         // --- Telescope management ---
         "discover_telescopes" => cmd_discover(state).await,
         "get_telescopes" => cmd_get_telescopes(state),
-        "connect_telescope" => cmd_connect(state, &payload).await,
-        "disconnect_telescope" => cmd_disconnect(state, &payload).await,
 
         // --- Mount: goto, park, jog, stop, horizon and mount mode are in the core ---
 
         // --- Focus ---
-        "telescope_startup" => cmd_startup(state, &payload).await,
-        "set_scope_location" => cmd_set_location(state, &payload).await,
 
         // --- Imaging ---
-        "telescope_reboot" => cmd_reboot(state, &payload).await,
         "telescope_save_image" => cmd_save_image(state, &payload).await,
 
         // --- Status ---
@@ -360,216 +354,6 @@ fn cmd_get_telescopes(state: &AppState) -> Result<serde_json::Value, String> {
         })
         .collect();
     Ok(serde_json::json!(list))
-}
-
-async fn cmd_connect(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let telescope_id = tid(payload)?;
-    let host = payload.get("host").and_then(|v| v.as_str());
-    let port = payload.get("port").and_then(|v| v.as_u64()).map(|v| v as u16);
-
-    let (host, port) = if let (Some(h), Some(p)) = (host, port) {
-        (h.to_string(), p)
-    } else {
-        let telescopes = state.telescopes.read();
-        let t = telescopes
-            .get(&telescope_id)
-            .ok_or_else(|| format!("Telescope {} not found", telescope_id))?;
-        (t.host.clone(), t.port)
-    };
-
-    let protocol = payload
-        .get("protocol")
-        .and_then(|v| v.as_str())
-        .unwrap_or("seestar")
-        .to_string();
-
-    // Ensure the telescope exists in the server's in-memory map and mark it
-    // connecting. Manually-added telescopes live in the browser only, so they
-    // are NOT pre-loaded here — without this insert, the connect would succeed
-    // but the client would be dropped, making every later command (status,
-    // goto, …) fail with "Telescope not found".
-    {
-        let mut telescopes = state.telescopes.write();
-        telescopes
-            .entry(telescope_id.clone())
-            .and_modify(|t| {
-                t.status = ConnectionStatus::Connecting;
-                t.host = host.clone();
-                t.port = port;
-            })
-            .or_insert_with(|| TelescopeConnection {
-                id: telescope_id.clone(),
-                host: host.clone(),
-                port,
-                protocol: protocol.clone(),
-                name: format!("{} @ {}:{}", protocol, host, port),
-                status: ConnectionStatus::Connecting,
-                client: None,
-            });
-    }
-
-    // Accept hostnames as well as IPv4 literals (e.g. a remote seestar-proxy).
-    let ip = crate::telescope::resolve_ipv4(&host).await?;
-
-    // Port layout relative to the control port: control = port,
-    // imaging = port + 100, discovery (UDP) = port + 20 (4700/4800/4720 default).
-    let control_port = port;
-    let imaging_port = port.saturating_add(100);
-    let discovery_port = port.saturating_add(20);
-
-    // Send UDP scan_iscope before TCP connect — satisfies the Seestar's guest
-    // mode so it accepts control commands (mirrors Tauri flow).
-    {
-        use tokio::net::UdpSocket;
-        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await {
-            let udp_addr = format!("{}:{}", ip, discovery_port);
-            // The scope reads this socket line by line: without the terminator the
-            // probe stays in its buffer and corrupts the next discovery request
-            // (it answers that one with 101 "Second root").
-            let msg = b"{\"id\":1,\"method\":\"scan_iscope\",\"params\":\"\"}\r\n";
-            if let Err(e) = sock.send_to(msg, &udp_addr).await {
-                tracing::warn!("Web API: UDP scan_iscope send to {} failed: {}", udp_addr, e);
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
-
-    // Load authentication key from env var or DB-backed setting.
-    // Clone the path out in its own statement so the parking_lot read guard is
-    // released before the `.await` below (a guard held across await is `!Send`).
-    let pem_path = state.interop_pem.read().clone();
-    let interop_key = if let Some(pem_path) = pem_path {
-        match tokio::fs::read_to_string(&pem_path).await {
-            Ok(pem_content) => {
-                match scopinator_seestar::InteropKey::from_pem(&pem_content) {
-                    Ok(key) => {
-                        info!("Web API: loaded interop PEM from {}", pem_path);
-                        Some(key)
-                    }
-                    Err(e) => {
-                        tracing::warn!("Web API: failed to parse PEM at {}: {}", pem_path, e);
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!("Web API: failed to read PEM at {}: {}", pem_path, e);
-                None
-            }
-        }
-    } else {
-        tracing::warn!("Web API: no interop PEM configured — commands will fail on firmware 7.18+");
-        None
-    };
-
-    let config = scopinator_seestar::SeestarConfig {
-        interop_key,
-        // Use the library default response timeout (scopinator 0.2.0+).
-        response_timeout: None,
-        // The clock is checked after connecting and set only if it is wrong
-        // (`ensure_clock`).
-        clock_sync: scopinator_seestar::ClockSync::Off,
-    };
-
-    let control_addr = SocketAddr::V4(SocketAddrV4::new(ip, control_port));
-    let imaging_addr = SocketAddr::V4(SocketAddrV4::new(ip, imaging_port));
-    let client =
-        SeestarClient::connect_with_ports_and_config(ip, control_addr, imaging_addr, config)
-            .await
-            .map_err(|e| format!("Connection failed: {e}"))?;
-
-    client
-        .wait_for_connection(Duration::from_secs(10))
-        .await
-        .map_err(|e| format!("Connection timeout: {e}"))?;
-
-    info!("Web API: native client connected to {}", host);
-
-    let client = Arc::new(client);
-    crate::telescope::ensure_clock(&client, &telescope_id).await;
-    crate::telescope::spawn_goto_watcher(state.goto_errors.clone(), telescope_id.clone(), &client);
-
-    // Live view = `iscope_start_view` on the control port (4700) THEN
-    // `begin_streaming` on the imaging port (4800); the fresh-start case is
-    // handled by `imaging_start`. Here we re-arm streaming on connect so that if
-    // the scope is *already* in a star view (a reconnect, or a view started
-    // elsewhere) preview frames resume without the user re-clicking Start. It's
-    // a no-op when no view is active. Uses scopinator's typed `begin_streaming()`
-    // (was a raw 4800 byte hack before).
-    {
-        let preview_client = client.clone();
-        tokio::spawn(async move {
-            if let Err(e) = preview_client.begin_streaming().await {
-                tracing::warn!("Web API: connect-time begin_streaming failed: {}", e);
-            }
-        });
-    }
-
-    {
-        let mut telescopes = state.telescopes.write();
-        if let Some(t) = telescopes.get_mut(&telescope_id) {
-            t.status = ConnectionStatus::Connected;
-            t.client = Some(client);
-        }
-    }
-
-    Ok(serde_json::json!({ "success": true }))
-}
-
-async fn cmd_disconnect(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let telescope_id = tid(payload)?;
-
-    let client = {
-        let telescopes = state.telescopes.read();
-        telescopes
-            .get(&telescope_id)
-            .and_then(|t| t.client.clone())
-    };
-
-    if let Some(c) = client {
-        c.shutdown().await;
-    }
-
-    {
-        let mut telescopes = state.telescopes.write();
-        if let Some(t) = telescopes.get_mut(&telescope_id) {
-            t.status = ConnectionStatus::Disconnected;
-            t.client = None;
-        }
-    }
-
-    Ok(serde_json::json!({ "success": true }))
-}
-
-/// Send the startup sequence: set the scope clock (UTC) and observing location.
-/// Returns the scope's `pi_is_verified` status.
-async fn cmd_startup(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let lat = payload.get("lat").or_else(|| payload.get("latitude"))
-        .and_then(|v| v.as_f64()).ok_or("Missing lat")?;
-    let lon = payload.get("lon").or_else(|| payload.get("longitude"))
-        .and_then(|v| v.as_f64()).ok_or("Missing lon")?;
-    let verified = client.startup(lat, lon).await.map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "success": true, "verified": verified }))
-}
-
-/// Set the scope's observing location. Sent only when the user asks for it.
-async fn cmd_set_location(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    let lat = required_f64(payload, "lat")?;
-    let lon = required_f64(payload, "lon")?;
-    response_to_json(
-        client
-            .send_command(Command::SetUserLocation(
-                scopinator_seestar::command::params::SetUserLocationParams { lat, lon, force: true },
-            ))
-            .await,
-    )
-}
-
-async fn cmd_reboot(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let client = get_client(state, &tid(payload)?)?;
-    response_to_json(client.send_command(Command::PiReboot).await)
 }
 
 async fn cmd_save_image(state: &AppState, payload: &serde_json::Value) -> Result<serde_json::Value, String> {

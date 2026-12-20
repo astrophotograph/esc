@@ -1,11 +1,8 @@
 use crate::database::Database;
 use crate::events::{emit_event, event_names};
 use crate::state::AppState;
-use scopinator_seestar::command::params::*;
-use scopinator_seestar::command::Command;
 use scopinator_seestar::SeestarClient;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 /// Get the native SeestarClient for a connected telescope.
@@ -24,27 +21,6 @@ fn get_client(
         .client
         .clone()
         .ok_or_else(|| "No native client available".to_string())
-}
-
-/// Convert a CommandResponse to a success/failure JSON value.
-fn response_to_json(
-    resp: Result<
-        scopinator_seestar::response::CommandResponse,
-        scopinator_seestar::error::SeestarError,
-    >,
-) -> Result<serde_json::Value, String> {
-    let resp = resp.map_err(|e| format!("Command failed: {e}"))?;
-    if resp.is_success() {
-        Ok(serde_json::json!({
-            "success": true,
-            "response": resp.result,
-        }))
-    } else {
-        Ok(serde_json::json!({
-            "success": false,
-            "error": resp.error.unwrap_or_else(|| format!("Error code {}", resp.code)),
-        }))
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -164,195 +140,18 @@ pub async fn connect_telescope(
 ) -> Result<String, String> {
     tracing::info!("connect_telescope: starting for telescope_id={}", telescope_id);
 
-    // Get telescope info - either from provided params or from state
-    let (host, port, protocol) = {
-        let mut telescopes = state.telescopes.write();
-
-        if let (Some(h), Some(p), Some(proto)) = (host.clone(), port, protocol.clone()) {
-            // Manually added telescope - create/update entry in state
-            tracing::info!(
-                "connect_telescope: using provided params for manual telescope {}:{}",
-                h,
-                p
-            );
-
-            let connection = crate::state::TelescopeConnection {
-                id: telescope_id.clone(),
-                host: h.clone(),
-                port: p,
-                protocol: proto.clone(),
-                name: format!("{} @ {}:{}", proto, h, p),
-                status: crate::state::ConnectionStatus::Connecting,
-                client: None,
-            };
-            telescopes.insert(telescope_id.clone(), connection);
-
-            (h, p, proto)
-        } else {
-            // Look up from state (discovered telescope)
-            let all_ids: Vec<_> = telescopes.keys().collect();
-            tracing::info!(
-                "connect_telescope: looking up telescope '{}', available telescopes: {:?}",
-                telescope_id,
-                all_ids
-            );
-            let telescope = telescopes.get(&telescope_id).ok_or_else(|| {
-                tracing::error!(
-                    "connect_telescope: Telescope {} not found in state!",
-                    telescope_id
-                );
-                format!("Telescope {} not found", telescope_id)
-            })?;
-
-            let h = telescope.host.clone();
-            let p = telescope.port;
-            let proto = telescope.protocol.clone();
-
-            // Update status to connecting
-            if let Some(t) = telescopes.get_mut(&telescope_id) {
-                t.status = crate::state::ConnectionStatus::Connecting;
-            }
-
-            (h, p, proto)
-        }
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
     };
+    let result = crate::core::dispatch(
+        &ctx,
+        "connect_telescope",
+        serde_json::json!({ "telescopeId": telescope_id, "host": host, "port": port, "protocol": protocol }),
+    )
+    .await?;
 
-    tracing::info!("connect_telescope: connecting native client to {}:{} (protocol: {})", host, port, protocol);
-
-    // Create the native Rust client
-    let native_client = if protocol == "seestar" {
-        use scopinator_seestar::{SeestarClient, SeestarConfig, InteropKey};
-        use std::net::{SocketAddr, SocketAddrV4};
-        use std::time::Duration;
-
-        // Accept hostnames as well as IPv4 literals (e.g. point a direct
-        // connection at a remote seestar-proxy by name). IPv4 only.
-        let ip = crate::telescope::resolve_ipv4(&host).await?;
-
-        // Seestar / seestar-proxy port layout, relative to the control port:
-        //   control = port, imaging = port + 100, discovery (UDP) = port + 20.
-        // For the default control port 4700 this yields 4700 / 4800 / 4720.
-        let control_port = port;
-        let imaging_port = port.saturating_add(100);
-        let discovery_port = port.saturating_add(20);
-
-        // Send UDP scan_iscope to port 4720 before TCP connect.
-        // seestar_alp does this "to satisfy seestar's guest mode to gain
-        // control properly" — without it the telescope may accept the TCP
-        // connection but silently ignore all control commands.
-        {
-            use tokio::net::UdpSocket;
-            match UdpSocket::bind("0.0.0.0:0").await {
-                Ok(sock) => {
-                    let udp_addr = format!("{}:{}", ip, discovery_port);
-                    // The scope reads this socket line by line: without the terminator the
-                    // probe stays in its buffer and corrupts the next discovery request
-                    // (it answers that one with 101 "Second root").
-                    let msg = b"{\"id\":1,\"method\":\"scan_iscope\",\"params\":\"\"}\r\n";
-                    match sock.send_to(msg, &udp_addr).await {
-                        Ok(_) => tracing::info!("connect_telescope: sent UDP scan_iscope to {}", udp_addr),
-                        Err(e) => tracing::warn!("connect_telescope: UDP scan_iscope send failed: {}", e),
-                    }
-                    // Brief wait for the telescope to process the intro
-                    tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-                }
-                Err(e) => tracing::warn!("connect_telescope: UDP socket bind failed: {}", e),
-            }
-        }
-
-        // Load authentication key from env var or DB-backed setting.
-        // Clone the path out in its own statement so the parking_lot read guard is
-        // released before the `.await` below (a guard held across await is `!Send`).
-        let pem_path = state.interop_pem.read().clone();
-        let interop_key = if let Some(pem_path) = pem_path {
-            match tokio::fs::read_to_string(&pem_path).await {
-                Ok(pem_content) => {
-                    match InteropKey::from_pem(&pem_content) {
-                        Ok(key) => {
-                            tracing::info!("connect_telescope: loaded interop PEM from {}", pem_path);
-                            Some(key)
-                        }
-                        Err(e) => {
-                            tracing::warn!("connect_telescope: failed to parse PEM at {}: {}", pem_path, e);
-                            None
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!("connect_telescope: failed to read PEM at {}: {}", pem_path, e);
-                    None
-                }
-            }
-        } else {
-            tracing::warn!("connect_telescope: no interop PEM configured — commands will fail on firmware 7.18+");
-            None
-        };
-
-        let config = SeestarConfig {
-            interop_key,
-            // Use the library default response timeout (scopinator 0.2.0+).
-            response_timeout: None,
-            // The clock is checked after connecting and set only if it is wrong
-            // (`ensure_clock`).
-            clock_sync: scopinator_seestar::ClockSync::Off,
-        };
-
-        let control_addr = SocketAddr::V4(SocketAddrV4::new(ip, control_port));
-        let imaging_addr = SocketAddr::V4(SocketAddrV4::new(ip, imaging_port));
-        let client =
-            SeestarClient::connect_with_ports_and_config(ip, control_addr, imaging_addr, config)
-                .await
-                .map_err(|e| format!("Connection failed: {}", e))?;
-
-        client
-            .wait_for_connection(Duration::from_secs(10))
-            .await
-            .map_err(|e| format!("Connection timeout: {}", e))?;
-
-        tracing::info!("connect_telescope: native Rust client connected");
-        let client = Arc::new(client);
-        crate::telescope::ensure_clock(&client, &telescope_id).await;
-        crate::telescope::spawn_goto_watcher(
-            state.goto_errors.clone(),
-            telescope_id.clone(),
-            &client,
-        );
-
-        // Live view = `iscope_start_view` (control, 4700) THEN `begin_streaming`
-        // (imaging, 4800); the fresh-start case is handled by `imaging_start`.
-        // Re-arm streaming on connect so that if the scope is already in a star
-        // view (reconnect, or a view started elsewhere) preview frames resume
-        // without re-clicking Start. No-op when no view is active.
-        {
-            let preview_client = client.clone();
-            tokio::spawn(async move {
-                if let Err(e) = preview_client.begin_streaming().await {
-                    tracing::warn!("connect_telescope: begin_streaming failed: {}", e);
-                }
-            });
-        }
-
-        Some(client)
-    } else {
-        return Err(format!("Unsupported protocol: {}", protocol));
-    };
-
-    // Update status and store client
-    {
-        let mut telescopes = state.telescopes.write();
-        if let Some(t) = telescopes.get_mut(&telescope_id) {
-            t.status = crate::state::ConnectionStatus::Connected;
-            t.client = native_client;
-        }
-    }
-
-    emit_event(
-        &app,
-        event_names::TELESCOPE_CONNECTED,
-        serde_json::json!({ "id": telescope_id }),
-    )?;
-
-    Ok(serde_json::to_string(&serde_json::json!({ "success": true })).unwrap())
+    Ok(serde_json::to_string(&result).unwrap())
 }
 
 /// Disconnect from a telescope
@@ -364,34 +163,18 @@ pub async fn disconnect_telescope(
 ) -> Result<String, String> {
     tracing::info!("Disconnecting from telescope: {}", telescope_id);
 
-    // Shut down native Rust client if present
-    let native_client = {
-        let telescopes = state.telescopes.read();
-        telescopes
-            .get(&telescope_id)
-            .and_then(|t| t.client.clone())
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::TauriEvents(app),
     };
-    if let Some(client) = native_client {
-        tracing::info!("disconnect_telescope: shutting down native Rust client");
-        client.shutdown().await;
-    }
+    let result = crate::core::dispatch(
+        &ctx,
+        "disconnect_telescope",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
-    // Update status
-    {
-        let mut telescopes = state.telescopes.write();
-        if let Some(t) = telescopes.get_mut(&telescope_id) {
-            t.status = crate::state::ConnectionStatus::Disconnected;
-            t.client = None;
-        }
-    }
-
-    emit_event(
-        &app,
-        event_names::TELESCOPE_DISCONNECTED,
-        serde_json::json!({ "id": telescope_id }),
-    )?;
-
-    Ok(serde_json::to_string(&serde_json::json!({ "success": true })).unwrap())
+    Ok(serde_json::to_string(&result).unwrap())
 }
 
 /// Send GOTO command to telescope
@@ -631,9 +414,19 @@ pub async fn telescope_startup(
         "Startup (time+location) for telescope {}: lat={}, lon={}",
         telescope_id, lat, lon
     );
-    let client = get_client(&state, &telescope_id)?;
-    let verified = client.startup(lat, lon).await.map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "success": true, "verified": verified }))
+
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_startup",
+        serde_json::json!({ "telescopeId": telescope_id, "lat": lat, "lon": lon }),
+    )
+    .await?;
+
+    Ok(result)
 }
 
 /// Start imaging session
@@ -859,8 +652,16 @@ pub async fn telescope_reboot(
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Reboot telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(client.send_command(Command::PiReboot).await)?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_reboot",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
     Ok(result)
 }
@@ -990,86 +791,7 @@ pub async fn telescope_save_image(
     }))
 }
 
-/// Full scope settings payload returned to the frontend.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScopeSettingsPayload {
-    // Imaging
-    pub stack_exposure_ms: Option<i64>,
-    pub continuous_exposure_ms: Option<i64>,
-    pub lp_filter_enabled: Option<bool>,
-    pub frame_calib: Option<bool>,
-    pub auto_3ppa_calib: Option<bool>,
-    pub stack_cont_capt: Option<bool>,
-    pub stack_drizzle2x: Option<bool>,
-    pub dark_mode: Option<bool>,
-    pub expert_mode: Option<bool>,
-    // Dithering
-    pub dither_enabled: Option<bool>,
-    pub dither_pixels: Option<i64>,
-    pub dither_frequency: Option<i64>,
-    // Frame saving
-    pub save_good_frames: Option<bool>,
-    pub save_all_frames: Option<bool>,
-    // Stack settings
-    pub light_duration_min: Option<i64>,
-    pub stack_capt_type: Option<String>,
-    pub stack_capt_num: Option<i64>,
-    pub stack_brightness: Option<f64>,
-    pub stack_contrast: Option<f64>,
-    pub stack_saturation: Option<f64>,
-    pub stack_dbe_enable: Option<bool>,
-    // Focus / environment
-    pub focal_pos: Option<i64>,
-    pub dew_heater_enabled: Option<bool>,
-    pub auto_power_off: Option<bool>,
-    // Plan settings
-    pub plan_target_af: Option<bool>,
-    pub viewplan_gohome: Option<bool>,
-}
-
-/// Scope settings the frontend wants to write back.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScopeSettingsUpdate {
-    pub stack_exposure_ms: Option<i64>,
-    pub continuous_exposure_ms: Option<i64>,
-    pub lp_filter_enabled: Option<bool>,
-    pub frame_calib: Option<bool>,
-    pub auto_3ppa_calib: Option<bool>,
-    pub stack_cont_capt: Option<bool>,
-    pub stack_drizzle2x: Option<bool>,
-    pub dark_mode: Option<bool>,
-    pub expert_mode: Option<bool>,
-    pub dither_enabled: Option<bool>,
-    pub dither_pixels: Option<i64>,
-    pub dither_frequency: Option<i64>,
-    pub save_good_frames: Option<bool>,
-    pub save_all_frames: Option<bool>,
-    pub light_duration_min: Option<i64>,
-    pub stack_capt_type: Option<String>,
-    pub stack_capt_num: Option<i64>,
-    pub stack_brightness: Option<f64>,
-    pub stack_contrast: Option<f64>,
-    pub stack_saturation: Option<f64>,
-    pub stack_dbe_enable: Option<bool>,
-    pub focal_pos: Option<i64>,
-    pub dew_heater_enabled: Option<bool>,
-    pub auto_power_off: Option<bool>,
-    pub plan_target_af: Option<bool>,
-    pub viewplan_gohome: Option<bool>,
-}
-
-/// Helper: extract a bool from a JSON value (handles 0/1 integers as well).
-fn as_bool(v: &serde_json::Value) -> Option<bool> {
-    if let Some(b) = v.as_bool() {
-        return Some(b);
-    }
-    if let Some(n) = v.as_i64() {
-        return Some(n != 0);
-    }
-    None
-}
+pub use crate::core::settings::{ScopeSettingsPayload, ScopeSettingsUpdate};
 
 /// Read all live scope settings from the telescope.
 /// Calls both `get_setting` and `get_stack_setting` and merges the results.
@@ -1080,86 +802,18 @@ pub async fn get_scope_settings(
 ) -> Result<ScopeSettingsPayload, String> {
     tracing::info!("Get scope settings for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-
-    // Fetch primary settings
-    let resp = client
-        .send_command(Command::GetSetting)
-        .await
-        .map_err(|e| format!("get_setting failed: {e}"))?;
-    if !resp.is_success() {
-        return Err(resp
-            .error
-            .unwrap_or_else(|| "get_setting command failed".to_string()));
-    }
-    let s = resp.result.unwrap_or_default();
-
-    // Stack settings live under `stack` in `get_setting`. There is no
-    // `get_stack_setting` method: an S50 (fw 6.70) and an S30 (fw 9.75) both
-    // answer it with 103 "method not found".
-    let stack_obj = s.get("stack").and_then(|v| v.as_object()).cloned().unwrap_or_default();
-
-    let get_stack_field = |key: &str| -> Option<&serde_json::Value> {
-        stack_obj.get(key)
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
     };
+    let result = crate::core::dispatch(
+        &ctx,
+        "get_scope_settings",
+        serde_json::json!({ "telescopeId": telescope_id }),
+    )
+    .await?;
 
-    // Continuous capture: firmware stores it in multiple places
-    let stack_cont_capt = s.get("stack").and_then(|v| v.get("cont_capt"))
-        .or_else(|| s.get("stack_cont_capt"))
-        .or_else(|| s.get("cont_capt"))
-        .and_then(as_bool);
-
-    // plan_target_af: try both top-level and nested
-    let plan_target_af = s.get("plan_target_af")
-        .or_else(|| s.get("plan").and_then(|p| p.get("target_af")))
-        .and_then(as_bool);
-
-    // viewplan_gohome: try several variants
-    let viewplan_gohome = s.get("viewplan_gohome")
-        .or_else(|| s.get("viewplan_go_home"))
-        .or_else(|| s.get("viewplan").and_then(|p| p.get("go_home")))
-        .and_then(as_bool);
-
-    Ok(ScopeSettingsPayload {
-        // Imaging
-        stack_exposure_ms: s.get("exp_ms").and_then(|v| v.get("stack_l")).and_then(|v| v.as_i64()),
-        continuous_exposure_ms: s.get("exp_ms").and_then(|v| v.get("continuous")).and_then(|v| v.as_i64()),
-        lp_filter_enabled: s.get("stack_lenhance").and_then(as_bool),
-        frame_calib: s.get("frame_calib").and_then(as_bool),
-        auto_3ppa_calib: s.get("auto_3ppa_calib").and_then(as_bool),
-        stack_cont_capt,
-        stack_drizzle2x: s.get("stack").and_then(|v| v.get("drizzle2x")).and_then(as_bool),
-        dark_mode: s.get("dark_mode").and_then(as_bool),
-        expert_mode: s.get("expert_mode").and_then(as_bool),
-        // Dithering
-        dither_enabled: s.get("stack_dither").and_then(|v| v.get("enable")).and_then(as_bool),
-        dither_pixels: s.get("stack_dither").and_then(|v| v.get("pix")).and_then(|v| v.as_i64()),
-        dither_frequency: s.get("stack_dither").and_then(|v| v.get("interval")).and_then(|v| v.as_i64()),
-        // Frame saving — from stack.* in get_setting
-        save_good_frames: get_stack_field("save_discrete_ok_frame")
-            .or_else(|| s.get("save_discrete_ok_frame"))
-            .and_then(as_bool),
-        save_all_frames: get_stack_field("save_discrete_frame")
-            .or_else(|| s.get("save_discrete_frame"))
-            .and_then(as_bool),
-        // Stack settings
-        light_duration_min: get_stack_field("light_duration_min")
-            .or_else(|| s.get("stack").and_then(|v| v.get("light_duration_min")))
-            .and_then(|v| v.as_i64()),
-        stack_capt_type: get_stack_field("capt_type").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        stack_capt_num: get_stack_field("capt_num").and_then(|v| v.as_i64()),
-        stack_brightness: get_stack_field("brightness").and_then(|v| v.as_f64()),
-        stack_contrast: get_stack_field("contrast").and_then(|v| v.as_f64()),
-        stack_saturation: get_stack_field("saturation").and_then(|v| v.as_f64()),
-        stack_dbe_enable: get_stack_field("dbe_enable").and_then(as_bool),
-        // Focus / environment
-        focal_pos: s.get("focal_pos").and_then(|v| v.as_i64()),
-        dew_heater_enabled: s.get("heater_enable").and_then(as_bool),
-        auto_power_off: s.get("auto_power_off").and_then(as_bool),
-        // Plan
-        plan_target_af,
-        viewplan_gohome,
-    })
+    serde_json::from_value(result).map_err(|e| e.to_string())
 }
 
 /// Write scope settings back to the telescope.
@@ -1172,79 +826,16 @@ pub async fn set_scope_settings(
 ) -> Result<serde_json::Value, String> {
     tracing::info!("Set scope settings for telescope {}", telescope_id);
 
-    let client = get_client(&state, &telescope_id)?;
-
-    // ── Main set_setting call ─────────────────────────────────────────────────
-    let exp_ms = match (settings.stack_exposure_ms, settings.continuous_exposure_ms) {
-        (None, None) => None,
-        (stack, cont) => {
-            let mut m = serde_json::Map::new();
-            if let Some(v) = stack { m.insert("stack_l".into(), serde_json::json!(v)); }
-            if let Some(v) = cont  { m.insert("continuous".into(), serde_json::json!(v)); }
-            Some(serde_json::Value::Object(m))
-        }
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
     };
-
-    let stack_dither = match (settings.dither_enabled, settings.dither_pixels, settings.dither_frequency) {
-        (None, None, None) => None,
-        (en, pix, freq) => {
-            let mut m = serde_json::Map::new();
-            if let Some(v) = en   { m.insert("enable".into(), serde_json::json!(v)); }
-            if let Some(v) = pix  { m.insert("pix".into(), serde_json::json!(v)); }
-            if let Some(v) = freq { m.insert("interval".into(), serde_json::json!(v)); }
-            Some(serde_json::Value::Object(m))
-        }
-    };
-
-    // Build the nested `stack` object. Every stack setting goes through
-    // `set_setting {"stack": {...}}`; the firmware has no `set_stack_setting`
-    // (103 on an S50 fw 6.70 and an S30 fw 9.75).
-    let stack_obj = {
-        let mut m = serde_json::Map::new();
-        if let Some(v) = settings.stack_cont_capt  { m.insert("cont_capt".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.stack_drizzle2x  { m.insert("drizzle2x".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.save_good_frames { m.insert("save_discrete_ok_frame".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.save_all_frames  { m.insert("save_discrete_frame".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.light_duration_min { m.insert("light_duration_min".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.stack_capt_type  { m.insert("capt_type".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.stack_capt_num   { m.insert("capt_num".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.stack_brightness { m.insert("brightness".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.stack_contrast   { m.insert("contrast".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.stack_saturation { m.insert("saturation".into(), serde_json::json!(v)); }
-        if let Some(v) = settings.stack_dbe_enable { m.insert("dbe_enable".into(), serde_json::json!(v)); }
-        if m.is_empty() { None } else { Some(serde_json::Value::Object(m)) }
-    };
-
-    // dark_mode must be sent as integer 0/1 per ZWO firmware quirk
-    let dark_mode = settings.dark_mode.map(|b| serde_json::json!(if b { 1 } else { 0 }));
-
-    let main_params = SettingParams {
-        exp_ms,
-        stack_dither,
-        stack_lenhance: settings.lp_filter_enabled,
-        auto_3ppa_calib: settings.auto_3ppa_calib,
-        frame_calib: settings.frame_calib,
-        focal_pos: settings.focal_pos,
-        auto_power_off: settings.auto_power_off,
-        dark_mode,
-        stack: stack_obj,
-        expert_mode: settings.expert_mode,
-        plan_target_af: settings.plan_target_af,
-        viewplan_gohome: settings.viewplan_gohome,
-        ..Default::default()
-    };
-
-    let result = response_to_json(client.send_command(Command::SetSetting(main_params)).await)?;
-
-    // ── Dew heater via pi_output_set2 ────────────────────────────────────────
-    if let Some(heater_on) = settings.dew_heater_enabled {
-        let heater_params = serde_json::json!({
-            "heater": { "state": heater_on, "value": if heater_on { 90 } else { 0 } }
-        });
-        if let Err(e) = client.send_command(Command::PiOutputSet2(heater_params)).await {
-            tracing::warn!("pi_output_set2 (heater) failed: {}", e);
-        }
-    }
+    let result = crate::core::dispatch(
+        &ctx,
+        "set_scope_settings",
+        serde_json::json!({ "telescopeId": telescope_id, "settings": settings }),
+    )
+    .await?;
 
     Ok(result)
 }
@@ -1314,16 +905,17 @@ pub async fn set_scope_location(
         lon
     );
 
-    let client = get_client(&state, &telescope_id)?;
-    let result = response_to_json(
-        client
-            .send_command(Command::SetUserLocation(SetUserLocationParams {
-                lat,
-                lon,
-                force: true,
-            }))
-            .await,
-    )?;
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "set_scope_location",
+        serde_json::json!({ "telescopeId": telescope_id, "lat": lat, "lon": lon }),
+    )
+    .await?;
+
     Ok(result)
 }
 

@@ -279,6 +279,9 @@ impl Rule for RefuseAll {
 /// nothing: for these the answer is all there is to check.
 const IMAGING_PORT_ONLY: &[&str] = &["telescope_start_recording", "telescope_stop_recording"];
 
+/// The commands that open and close the link, checked on their own.
+const LINK: &[&str] = &["connect_telescope", "disconnect_telescope"];
+
 /// A payload each core command accepts, so that a refusal can only be the
 /// guard's and a success means the device was reached.
 fn valid_payload(command: &str) -> Value {
@@ -294,6 +297,12 @@ fn valid_payload(command: &str) -> Value {
         "telescope_focus_increment" => json!({ "telescopeId": "t1", "increment": 10 }),
         "telescope_set_gain" => json!({ "telescopeId": "t1", "gain": 80 }),
         "telescope_set_exposure" => json!({ "telescopeId": "t1", "exposureMs": 10000 }),
+        "telescope_startup" | "set_scope_location" => {
+            json!({ "telescopeId": "t1", "lat": 35.4, "lon": -99.35 })
+        }
+        "set_scope_settings" => {
+            json!({ "telescopeId": "t1", "settings": { "stackExposureMs": 10000 } })
+        }
         _ => json!({ "telescopeId": "t1" }),
     }
 }
@@ -308,6 +317,9 @@ async fn with_a_rule_that_refuses_everything_only_the_stops_reach_the_device() {
     };
 
     for name in command_names() {
+        if LINK.contains(name) {
+            continue;
+        }
         let before = commanded(&server).len();
         let payload = valid_payload(name);
 
@@ -344,7 +356,49 @@ async fn with_a_rule_that_refuses_everything_only_the_stops_reach_the_device() {
         }
     }
 
-    // The loop above covered the stops that are in the core
+    // The link itself, last, since nothing reaches a telescope without it.
+    // What these two do shows in the state and not in what the mock is sent.
+    let connected = || state.telescopes.read()["t1"].client.is_some();
+    let t1 = json!({ "telescopeId": "t1" });
+    assert!(connected());
+    let err = dispatch_with(
+        &ctx,
+        &[&RefuseAll],
+        &GuardCtx::now(),
+        "connect_telescope",
+        t1.clone(),
+    )
+    .await
+    .expect_err("connect_telescope");
+    assert_eq!(err.code, "guard_refused", "{err}");
+    // Disconnecting is a stop: a rule that refuses everything does not stop it
+    dispatch_with(
+        &ctx,
+        &[&RefuseAll],
+        &GuardCtx::now(),
+        "disconnect_telescope",
+        t1.clone(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("disconnect_telescope is a stop and was refused: {e}"));
+    assert!(!connected());
+    let err = dispatch_with(
+        &ctx,
+        &[&RefuseAll],
+        &GuardCtx::now(),
+        "connect_telescope",
+        t1.clone(),
+    )
+    .await
+    .expect_err("connect_telescope");
+    assert_eq!(err.code, "guard_refused", "{err}");
+    assert!(!connected(), "a refused connect connected");
+    dispatch_with(&ctx, &[], &GuardCtx::now(), "connect_telescope", t1)
+        .await
+        .unwrap();
+    assert!(connected());
+
+    // The loop and the link check above covered the stops that are in the core
     let stops_in_core: Vec<&&str> = NEVER_REFUSED
         .iter()
         .filter(|name| command_names().contains(name))
@@ -356,7 +410,8 @@ async fn with_a_rule_that_refuses_everything_only_the_stops_reach_the_device() {
             &"telescope_stop_goto",
             &"imaging_stop",
             &"telescope_stop_stack",
-            &"telescope_stop_recording"
+            &"telescope_stop_recording",
+            &"disconnect_telescope"
         ],
         "a stop moved into the core: check it is exercised above"
     );

@@ -11,9 +11,11 @@
 //! server has nowhere to send them yet.
 
 pub mod camera;
+pub mod connection;
 pub mod imaging;
 pub mod motion;
 pub mod schedule;
+pub mod settings;
 
 use std::sync::Arc;
 
@@ -125,6 +127,13 @@ const COMMANDS: &[&str] = &[
     "telescope_start_stack",
     "telescope_stop_stack",
     "telescope_get_stacking_status",
+    "connect_telescope",
+    "disconnect_telescope",
+    "telescope_startup",
+    "set_scope_location",
+    "telescope_reboot",
+    "get_scope_settings",
+    "set_scope_settings",
 ];
 
 /// Every command name [`dispatch`] handles.
@@ -249,6 +258,15 @@ async fn run(ctx: &Ctx<'_>, name: &str, payload: &Value) -> Result<Value, Comman
         "telescope_get_stacking_status" => {
             imaging::telescope_get_stacking_status(ctx, params(name, payload)?).await
         }
+        "connect_telescope" => connection::connect_telescope(ctx, params(name, payload)?).await,
+        "disconnect_telescope" => {
+            connection::disconnect_telescope(ctx, params(name, payload)?).await
+        }
+        "telescope_startup" => settings::telescope_startup(ctx, params(name, payload)?).await,
+        "set_scope_location" => settings::set_scope_location(ctx, params(name, payload)?).await,
+        "telescope_reboot" => settings::telescope_reboot(ctx, params(name, payload)?).await,
+        "get_scope_settings" => settings::get_scope_settings(ctx, params(name, payload)?).await,
+        "set_scope_settings" => settings::set_scope_settings(ctx, params(name, payload)?).await,
         _ => Err(CommandError::new(
             "unknown_command",
             format!("Unknown command: {name}"),
