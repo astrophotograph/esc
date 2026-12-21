@@ -24,6 +24,7 @@ interface RawTelescopeStatus {
   isTracking?: boolean
   isGoto?: boolean
   imagingConnected?: boolean | null
+  remote?: boolean | null
   gotoError?: string | null
   temperatureC?: number
   batteryPercent?: number
@@ -76,6 +77,14 @@ const isManuallyMoving = useUIStore((s) => s.isManuallyMoving)
 
         if (!activeRef.current) return
 
+        // The server holds the mark for every client; a record here that
+        // has not heard of it (another browser set it) takes it up.
+        if (result.remote === true) {
+          const store = useTelescopeStore.getState()
+          const known = store.telescopes.find((t) => t.id === telescopeId)
+          if (known && known.remote === undefined) store.updateTelescope(telescopeId, { remote: true })
+        }
+
         updateTelescopeStatus(telescopeId, {
           connected: result.connected,
           // Hours from the backend, degrees in the store
@@ -92,6 +101,7 @@ const isManuallyMoving = useUIStore((s) => s.isManuallyMoving)
           isTracking: result.isTracking,
           isGoto: result.isGoto,
           imagingConnected: result.imagingConnected ?? undefined,
+          remote: result.remote ?? undefined,
           gotoError: result.gotoError ?? null,
           temperatureC: result.temperatureC,
           batteryPercent: result.batteryPercent,

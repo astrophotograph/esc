@@ -33,6 +33,11 @@ async fn main() {
 
     let app_state = AppState::default();
     // Views are stored through a connection of their own
+    // and so are the marks of remote telescopes
+    match Database::new(db_path.clone()) {
+        Ok(remote_db) => app_state.remote.persist_to(remote_db),
+        Err(e) => tracing::warn!("Remote marks will not be kept across restarts: {e}"),
+    }
     match Database::new(db_path) {
         Ok(view_db) => app_state.views.persist_to(view_db),
         Err(e) => tracing::warn!("Views will not be kept across restarts: {e}"),

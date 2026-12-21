@@ -49,6 +49,7 @@ interface AddTelescopeFormData {
   host: string
   port: string
   friendlyName: string
+  remote: boolean
   // SSH fields
   sshHost: string
   sshPort: string
@@ -92,6 +93,9 @@ export function TelescopeEditor() {
     host: '',
     port: '4700',
     friendlyName: '',
+    // On unless unticked: the telescopes added by hand are the ones that
+    // may be at another site, and marking a local one remote costs little.
+    remote: true,
     sshHost: '',
     sshPort: '22',
     sshUser: 'pi',
@@ -130,6 +134,7 @@ export function TelescopeEditor() {
       discovery_method: 'manual',
       status: 'disconnected',
       connectionType: formData.connectionType,
+      remote: formData.remote,
     }
 
     if (isSSH) {
@@ -149,6 +154,7 @@ export function TelescopeEditor() {
       host: '',
       port: '4700',
       friendlyName: '',
+      remote: true,
       sshHost: '',
       sshPort: '22',
       sshUser: 'pi',
@@ -417,6 +423,23 @@ export function TelescopeEditor() {
             />
           </div>
 
+          <label htmlFor="remote-telescope" className="flex items-start gap-2 text-sm">
+            <input
+              id="remote-telescope"
+              type="checkbox"
+              className="mt-1"
+              checked={formData.remote}
+              onChange={(e) => setFormData(prev => ({ ...prev, remote: e.target.checked }))}
+            />
+            <span>
+              Remote telescope
+              <span className="block text-xs text-muted-foreground">
+                At another site. Its clock, location and settings are never changed, it is
+                never rebooted, and it is only connected to when you click it.
+              </span>
+            </span>
+          </label>
+
           <div className="flex gap-2 justify-end">
             <Button variant="ghost" size="sm" onClick={() => setShowAddForm(false)}>
               Cancel
@@ -514,6 +537,7 @@ export function TelescopeEditor() {
                         onEditNameChange={setEditingName}
                         onMove={(dir) => moveTelescope(telescope.id, dir)}
                         onMoveToSection={(sectionId) => moveToSection(telescope.id, sectionId)}
+                        onSetRemote={(remote) => updateTelescope(telescope.id, { remote })}
                         onDelete={() => setDeleteTarget({ type: 'telescope', id: telescope.id, name: getDisplayName(telescope) })}
                         getDisplayName={getDisplayName}
                       />
@@ -542,6 +566,7 @@ export function TelescopeEditor() {
                     onEditNameChange={setEditingName}
                     onMove={(dir) => moveTelescope(telescope.id, dir)}
                     onMoveToSection={(sectionId) => moveToSection(telescope.id, sectionId)}
+                    onSetRemote={(remote) => updateTelescope(telescope.id, { remote })}
                     onDelete={() => setDeleteTarget({ type: 'telescope', id: telescope.id, name: getDisplayName(telescope) })}
                     getDisplayName={getDisplayName}
                   />
@@ -608,6 +633,7 @@ interface TelescopeRowProps {
   onEditNameChange: (name: string) => void
   onMove: (direction: 'up' | 'down') => void
   onMoveToSection: (sectionId: string | null) => void
+  onSetRemote: (remote: boolean) => void
   onDelete: () => void
   getDisplayName: (t: TelescopeInfo) => string
 }
@@ -625,9 +651,13 @@ function TelescopeRow({
   onEditNameChange,
   onMove,
   onMoveToSection,
+  onSetRemote,
   onDelete,
   getDisplayName,
 }: TelescopeRowProps) {
+  // The server takes the mark when connecting, so it is changed between
+  // connections.
+  const linked = telescope.status === 'connected' || telescope.status === 'connecting'
   const statusColor = {
     connected: 'bg-green-500',
     connecting: 'bg-yellow-500',
@@ -669,6 +699,24 @@ function TelescopeRow({
               )}
             </div>
           </div>
+
+          <label
+            className="flex items-center gap-1 text-xs text-muted-foreground"
+            title={
+              linked
+                ? 'Disconnect to change this'
+                : 'Remote: never change its clock, location or settings, never reboot it, connect only on a click'
+            }
+          >
+            <input
+              type="checkbox"
+              aria-label={`Remote: ${getDisplayName(telescope)}`}
+              checked={telescope.remote === true}
+              disabled={linked}
+              onChange={(e) => onSetRemote(e.target.checked)}
+            />
+            Remote
+          </label>
 
           {/* Actions */}
           <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">

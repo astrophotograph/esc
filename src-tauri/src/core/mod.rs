@@ -14,6 +14,7 @@ pub mod camera;
 pub mod connection;
 pub mod events;
 pub mod imaging;
+pub mod remote;
 pub mod motion;
 pub mod schedule;
 pub mod settings;
@@ -221,6 +222,11 @@ pub async fn dispatch_with(
             return Err(CommandError::new("guard_refused", message));
         }
     };
+    // A telescope marked remote is operated, and how it is set up is left
+    // alone (see `remote`).
+    if let Some(refused) = remote::refusal(ctx.state, name, telescope_id_of(&payload)) {
+        return Err(refused);
+    }
     run(ctx, name, &payload).await
 }
 

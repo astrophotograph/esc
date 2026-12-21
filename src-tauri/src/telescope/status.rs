@@ -32,6 +32,9 @@ pub struct TelescopeStatus {
     /// connected telescope means no picture can arrive, whatever the
     /// commands that start one answered. Absent when not connected.
     pub imaging_connected: Option<bool>,
+    /// Whether the telescope is marked remote: operated, and its clock,
+    /// location and settings left alone. Absent when not connected.
+    pub remote: Option<bool>,
     /// Why the last goto failed (e.g. "mount goto failed (code 501)"), until
     /// the next goto starts. Comes from events, not from the status commands.
     pub goto_error: Option<String>,
@@ -217,6 +220,7 @@ pub async fn telescope_status(
     );
     status.goto_error = state.goto_errors.read().get(telescope_id).cloned();
     status.imaging_connected = Some(client.is_imaging_connected());
+    status.remote = Some(crate::core::remote::is_remote(state, telescope_id));
     Ok(status)
 }
 
@@ -246,6 +250,7 @@ pub fn parse_status_from_results(
         dec: None,
         is_goto: None,
         imaging_connected: None,
+        remote: None,
         goto_error: None,
         is_tracking: None,
         mount_type: None,

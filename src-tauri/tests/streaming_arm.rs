@@ -132,7 +132,7 @@ async fn connecting_succeeds_with_no_imaging_port() {
         .unwrap();
     println!("connected: {connected}; events: {:?}", events.0.lock().unwrap());
 
-    assert_eq!(connected, json!({ "success": true }));
+    assert_eq!(connected, json!({ "success": true, "remote": false }));
     let names: Vec<String> = events.0.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
     assert_eq!(names, ["telescope:connected"]);
 

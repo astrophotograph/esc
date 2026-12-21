@@ -27,6 +27,9 @@ pub struct AppState {
     /// writes the new one, so that two steps cannot both start from the
     /// same position.
     pub focus_steps: FocusSteps,
+    /// Which telescopes are marked remote: operated, and never set up
+    /// (see `core::remote`).
+    pub remote: Arc<crate::core::remote::RemoteList>,
 }
 
 impl Default for AppState {
@@ -40,6 +43,7 @@ impl Default for AppState {
             frames: Default::default(),
             views: Default::default(),
             focus_steps: Default::default(),
+            remote: Default::default(),
         }
     }
 }
@@ -111,6 +115,7 @@ impl Clone for AppState {
             frames: Arc::clone(&self.frames),
             views: Arc::clone(&self.views),
             focus_steps: Arc::clone(&self.focus_steps),
+            remote: Arc::clone(&self.remote),
         }
     }
 }

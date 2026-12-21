@@ -395,6 +395,7 @@ fn cmd_get_telescopes(state: &AppState) -> Result<serde_json::Value, String> {
                 "protocol": t.protocol,
                 "name": t.name,
                 "status": format!("{:?}", t.status),
+                "remote": state.remote.is_remote(&t.id, &t.host, t.port),
             })
         })
         .collect();

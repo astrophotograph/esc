@@ -120,7 +120,7 @@ async fn connect_then_disconnect_through_the_core() {
     )
     .await
     .unwrap();
-    assert_eq!(result, json!({ "success": true }));
+    assert_eq!(result, json!({ "success": true, "remote": false }));
     assert_eq!(
         standing(&state, "t1"),
         Some(("Connected".to_string(), true))

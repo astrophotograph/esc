@@ -216,6 +216,11 @@ export function TelescopeHeader() {
         port: telescope.port,
         protocol: telescope.protocol || 'seestar',
       }
+      // Said only when this record says either way: a record that has
+      // never heard of the mark must not lift the server's.
+      if (typeof telescope.remote === 'boolean') {
+        connectPayload.remote = telescope.remote
+      }
 
       // Include SSH tunnel config if this is an SSH connection
       // Check both connectionType and sshHost to handle telescopes persisted
@@ -388,6 +393,11 @@ export function TelescopeHeader() {
                               <span>{telescope.host}:{telescope.port}</span>
                               {telescope.sshHost && (
                                 <span className="text-blue-500">via SSH</span>
+                              )}
+                              {telescope.remote && (
+                                <span className="text-amber-500" title="Its clock, location and settings are left alone">
+                                  Remote
+                                </span>
                               )}
                               {telescope.serial_number && (
                                 <>

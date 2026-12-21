@@ -115,7 +115,9 @@ function App() {
       telescopes.length === 1 &&
       currentTelescopeId &&
       telescopes[0].id === currentTelescopeId &&
-      telescopes[0].status === 'disconnected'
+      telescopes[0].status === 'disconnected' &&
+      // A remote telescope is connected to on a click, never by a page load
+      !telescopes[0].remote
     ) {
       autoConnectAttempted.current = true
       const telescope = telescopes[0]

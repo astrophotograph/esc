@@ -21,6 +21,13 @@ export interface TelescopeInfo {
   sortOrder?: number  // Order within section
   status: 'disconnected' | 'connecting' | 'connected' | 'error'
   error?: string
+  /**
+   * At another site (through a proxy or a tunnel). Such a telescope is
+   * operated and never set up: its clock, location and settings are left
+   * alone, it is not rebooted, and it is not connected to without a click.
+   * The server keeps the mark too and is the one that enforces it.
+   */
+  remote?: boolean
   // SSH tunnel fields (for remote connections)
   connectionType?: ConnectionType
   sshHost?: string
@@ -66,6 +73,8 @@ export interface TelescopeStatus {
    * connected telescope means no picture can arrive.
    */
   imagingConnected?: boolean
+  /** Whether the server holds this telescope as remote (see `TelescopeInfo.remote`). */
+  remote?: boolean
   gotoError?: string | null
   temperatureC?: number
   batteryPercent?: number

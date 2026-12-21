@@ -95,7 +95,14 @@ pub fn clock_needs_setting(time: &serde_json::Value, now_utc: chrono::NaiveDateT
 /// the scope's time zone with this computer's and runs privileged scripts on
 /// the scope, which a telescope at another site should not be put through on
 /// every connect.
-pub async fn ensure_clock(client: &scopinator_seestar::SeestarClient, telescope_id: &str) {
+///
+/// With `may_set` false (a telescope marked remote) the clock is read and a
+/// wrong one only reported.
+pub async fn ensure_clock(
+    client: &scopinator_seestar::SeestarClient,
+    telescope_id: &str,
+    may_set: bool,
+) {
     use scopinator_seestar::command::Command;
     let reported = match client.send_command(Command::PiGetTime).await {
         Ok(response) => response.result,
@@ -109,6 +116,11 @@ pub async fn ensure_clock(client: &scopinator_seestar::SeestarClient, telescope_
         Some(false) => tracing::info!("{telescope_id}: scope clock is right, not setting it"),
         None => tracing::warn!(
             "{telescope_id}: could not understand the scope's clock ({reported:?}), leaving it alone"
+        ),
+        Some(true) if !may_set => tracing::warn!(
+            "{telescope_id}: scope clock is wrong ({}) and is left alone, because the telescope \
+             is marked remote; gotos may fail until it is set where the telescope is",
+            reported.map(|t| t.to_string()).unwrap_or_default()
         ),
         Some(true) => {
             let time = local_clock();

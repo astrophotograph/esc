@@ -23,6 +23,9 @@ pub struct Connect {
     pub port: Option<u16>,
     /// "seestar" when not given.
     pub protocol: Option<String>,
+    /// Mark the telescope remote (`true`) or not (`false`) from now on; not
+    /// given, the mark it has is kept. See `core::remote`.
+    pub remote: Option<bool>,
 }
 
 pub async fn connect_telescope(ctx: &Ctx<'_>, args: Connect) -> Result<Value, CommandError> {
@@ -68,18 +71,24 @@ pub async fn connect_telescope(ctx: &Ctx<'_>, args: Connect) -> Result<Value, Co
         }
     };
 
+    if let Some(remote) = args.remote {
+        state.remote.set(&telescope_id, &host, port, remote);
+    }
+    let remote = state.remote.is_remote(&telescope_id, &host, port);
+
     tracing::info!(
-        "connect_telescope: connecting to {}:{} (protocol: {})",
+        "connect_telescope: connecting to {}:{} (protocol: {}{})",
         host,
         port,
-        protocol
+        protocol,
+        if remote { ", remote" } else { "" }
     );
     if protocol != "seestar" {
         return Err(CommandError::invalid_params(format!(
             "Unsupported protocol: {protocol}"
         )));
     }
-    let client = match open_seestar(state, &telescope_id, &host, port).await {
+    let client = match open_seestar(state, &telescope_id, &host, port, remote).await {
         Ok(client) => client,
         Err(reason) => {
             let reason = for_a_person(&reason);
@@ -105,7 +114,7 @@ pub async fn connect_telescope(ctx: &Ctx<'_>, args: Connect) -> Result<Value, Co
         json!({ "id": telescope_id }),
     );
 
-    Ok(json!({ "success": true }))
+    Ok(json!({ "success": true, "remote": remote }))
 }
 
 /// Why a connection failed, said in terms of this app where the library's
@@ -128,6 +137,7 @@ async fn open_seestar(
     telescope_id: &str,
     host: &str,
     port: u16,
+    remote: bool,
 ) -> Result<Arc<SeestarClient>, String> {
     use scopinator_seestar::{InteropKey, SeestarConfig};
     use std::net::{SocketAddr, SocketAddrV4};
@@ -236,7 +246,8 @@ async fn open_seestar(
 
     tracing::info!("connect_telescope: native Rust client connected");
     let client = Arc::new(client);
-    crate::telescope::ensure_clock(&client, telescope_id).await;
+    // A remote telescope's clock is read and never set
+    crate::telescope::ensure_clock(&client, telescope_id, !remote).await;
     crate::telescope::spawn_goto_watcher(
         state.goto_errors.clone(),
         telescope_id.to_string(),

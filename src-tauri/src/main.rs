@@ -126,6 +126,11 @@ fn main() {
             // Resolve interop PEM from env var or DB, warn if missing
             let app_state = app.state::<state::AppState>();
             // Views are stored through a connection of their own
+            // and so are the marks of remote telescopes
+            match database::Database::new(db_path.clone()) {
+                Ok(remote_db) => app_state.remote.persist_to(remote_db),
+                Err(e) => tracing::warn!("Remote marks will not be kept across restarts: {e}"),
+            }
             match database::Database::new(db_path) {
                 Ok(view_db) => app_state.views.persist_to(view_db),
                 Err(e) => tracing::warn!("Views will not be kept across restarts: {e}"),
