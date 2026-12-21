@@ -105,6 +105,14 @@ impl StackFollower {
         false
     }
 
+    /// The view's stage was read at `at`: stacking or not. A reading taken
+    /// after the last stacked image that says "not stacking" ends the stack.
+    pub fn on_stage(&mut self, stacking: bool, at: Instant) {
+        if !stacking && self.showing_since.is_some_and(|since| at > since) {
+            *self = Self::default();
+        }
+    }
+
     /// An image arrived. `true`: show it.
     pub fn on_image(&mut self, is_stack: bool, now: Instant) -> bool {
         if is_stack {
@@ -155,6 +163,9 @@ pub struct FrameCache {
     /// reconnect (a new client) from a watcher that is already running.
     watchers: Mutex<HashMap<String, usize>>,
     last_request: Mutex<HashMap<String, Instant>>,
+    /// Whether each telescope's view was at the Stack stage when its status
+    /// was last read, and when that was (`note_stage`).
+    stages: Mutex<HashMap<String, (bool, Instant)>>,
     counter: AtomicU64,
     /// Different on every start, so an ETag from before a restart never
     /// matches a frame from after it.
@@ -171,6 +182,7 @@ impl Default for FrameCache {
             frames: Default::default(),
             watchers: Default::default(),
             last_request: Default::default(),
+            stages: Default::default(),
             counter: AtomicU64::new(0),
             epoch,
         }
@@ -210,6 +222,20 @@ impl FrameCache {
         self.last_request
             .lock()
             .insert(telescope_id.to_string(), Instant::now());
+    }
+
+    /// The stage of a telescope's view, as its status was just read. This
+    /// is how the watcher learns a stack is over when the telescope sends
+    /// no event it recognises as the end (stopping a stack from the
+    /// telescope's own app left the stack on screen).
+    pub fn note_stage(&self, telescope_id: &str, stage: Option<&str>) {
+        self.stages
+            .lock()
+            .insert(telescope_id.to_string(), (stage == Some("Stack"), Instant::now()));
+    }
+
+    fn noted_stage(&self, telescope_id: &str) -> Option<(bool, Instant)> {
+        self.stages.lock().get(telescope_id).copied()
     }
 
     fn idle(&self, telescope_id: &str) -> bool {
@@ -335,6 +361,9 @@ fn ensure_watcher(state: &Arc<AppState>, telescope_id: &str, client: Arc<Seestar
             }
             if !frame.header.is_image() {
                 continue;
+            }
+            if let Some((stacking, at)) = cache.noted_stage(&id) {
+                stack.on_stage(stacking, at);
             }
             if !stack.on_image(request_id::is_stack(frame.header.request_id), Instant::now()) {
                 // A single exposure, while the stack is on screen
@@ -781,6 +810,28 @@ mod tests {
         assert!(!stack.on_image(false, t0 + Duration::from_secs(10)));
         assert!(stack.on_image(true, t0 + Duration::from_secs(20)));
         assert!(!stack.on_image(false, t0 + Duration::from_secs(30)));
+    }
+
+    /// Stopping a stack from the telescope's own app sent nothing this
+    /// recognised as the end; the view's stage, read with the status, did.
+    #[test]
+    fn the_stream_comes_back_when_the_status_says_the_stack_is_over() {
+        let t0 = Instant::now();
+        let mut stack = StackFollower::default();
+        assert!(stack.on_stack_event(Some("frame_complete"), 12));
+        assert!(stack.on_image(true, t0));
+
+        // read before the stacked image arrived: says nothing about now
+        stack.on_stage(false, t0 - Duration::from_secs(2));
+        assert!(!stack.on_image(false, t0 + Duration::from_secs(1)));
+        // still stacking
+        stack.on_stage(true, t0 + Duration::from_secs(2));
+        assert!(!stack.on_image(false, t0 + Duration::from_secs(3)));
+        // live view again
+        stack.on_stage(false, t0 + Duration::from_secs(4));
+        assert!(stack.on_image(false, t0 + Duration::from_secs(5)));
+        // and a new stack is followed from its first frame
+        assert!(stack.on_stack_event(Some("frame_complete"), 1));
     }
 
     #[test]

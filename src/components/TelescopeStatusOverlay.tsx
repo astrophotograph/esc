@@ -37,6 +37,25 @@ function decToDMS(decDegrees: number): string {
   return `${sign}${degrees}° ${minutes}' ${seconds}"`
 }
 
+/**
+ * What the telescope is doing, in words. Its view state alone is "working"
+ * for everything from a live view to a goto; the stage says which.
+ */
+export function viewModeLabel(viewState?: string | null, stage?: string | null): string {
+  if (viewState === 'working' && stage) {
+    const names: Record<string, string> = {
+      RTSP: 'Streaming',
+      Stack: 'Stacking',
+      ContinuousExposure: 'Live View',
+      AutoGoto: 'Auto Goto',
+      AutoFocus: 'Auto Focus',
+      Initialise: 'Starting',
+    }
+    return names[stage] ?? stage
+  }
+  return viewState || '—'
+}
+
 export function TelescopeStatusOverlay() {
   const { showTelescopeStatus, setShowTelescopeStatus } = useUIStore()
   const { currentTelescopeId } = useTelescopeStore()
@@ -415,7 +434,7 @@ export function TelescopeStatusOverlay() {
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-muted-foreground">Mode</span>
                     <span className="font-mono">
-                      {streamStatus?.viewState || '—'}
+                      {viewModeLabel(streamStatus?.viewState, streamStatus?.stage)}
                     </span>
                   </div>
                 </>

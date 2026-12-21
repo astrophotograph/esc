@@ -219,6 +219,8 @@ pub async fn telescope_status(
         view_val.as_ref(),
     );
     status.goto_error = state.goto_errors.read().get(telescope_id).cloned();
+    // The live view shows the stack only while the view is stacking
+    state.frames.note_stage(telescope_id, status.stage.as_deref());
     status.imaging_connected = Some(client.is_imaging_connected());
     status.remote = Some(crate::core::remote::is_remote(state, telescope_id));
     Ok(status)
@@ -350,8 +352,13 @@ pub fn parse_status_from_results(
                 .get("target_name")
                 .and_then(|v| v.as_str())
                 .map(String::from);
+            // The count is inside the stage's own member while stacking:
+            // `View: {stage: "Stack", Stack: {stacked_frame: 3, ...}}` (seen
+            // on an S30 fw 9.75). The top-level form is older.
             status.stacked_frame = view_val
-                .get("stacked_frame")
+                .get("Stack")
+                .and_then(|stack| stack.get("stacked_frame"))
+                .or_else(|| view_val.get("stacked_frame"))
                 .and_then(|v| v.as_i64())
                 .map(|v| v as i32);
 
@@ -503,6 +510,28 @@ mod tests {
         let status = parse_status_from_results(true, None, Some(&coord), None);
         assert_eq!(status.ra, Some(5.5));
         assert_eq!(status.dec, Some(-12.25));
+    }
+
+    /// The view of a telescope that is stacking, as an S30 on firmware 9.75
+    /// reports it.
+    #[test]
+    fn reads_the_stacked_frame_count_from_the_stack_stage() {
+        let view = json!({ "View": {
+            "state": "working",
+            "stage": "Stack",
+            "target_name": "M 42",
+            "Stack": {
+                "state": "working",
+                "stacked_frame": 57,
+                "dropped_frame": 4,
+                "frame_errcode": -1,
+                "Exposure": { "exp_ms": 20000.0 }
+            }
+        }});
+        let status = parse_status_from_results(true, None, None, Some(&view));
+        assert_eq!(status.stage.as_deref(), Some("Stack"));
+        assert_eq!(status.stacked_frame, Some(57));
+        assert_eq!(status.is_goto, Some(false));
     }
 
     #[test]
