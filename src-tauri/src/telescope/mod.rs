@@ -287,6 +287,8 @@ pub const TELESCOPE_COMMANDS: &[&str] = &[
     "telescope_start_recording",
     "telescope_stop_recording",
     "telescope_plate_solve",
+    "telescope_solve",
+    "telescope_sync",
     "telescope_reboot",
     "telescope_start_stack",
     "telescope_stop_stack",

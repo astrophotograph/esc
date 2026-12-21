@@ -294,6 +294,9 @@ fn valid_payload(command: &str) -> Value {
             "plan_name": "night",
             "list": [{ "target_id": 1, "target_name": "M 13", "target_ra_dec": [16.69, 36.46], "start_min": 1300, "duration_min": 60 }]
         } }),
+        "telescope_sync" => json!({ "telescopeId": "t1", "ra": 16.69, "dec": 36.46 }),
+        // The mock never ends a solve; wait the shortest time allowed
+        "telescope_solve" => json!({ "telescopeId": "t1", "timeoutSecs": 5 }),
         "telescope_focus" | "set_focus" => json!({ "telescopeId": "t1", "position": 1500 }),
         "telescope_focus_increment" => json!({ "telescopeId": "t1", "increment": 10 }),
         "telescope_set_gain" => json!({ "telescopeId": "t1", "gain": 80 }),

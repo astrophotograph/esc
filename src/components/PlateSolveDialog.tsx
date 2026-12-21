@@ -30,8 +30,8 @@ import {
 import { Badge } from './ui/badge'
 import { useImaging } from '../hooks'
 import { useTelescopeStore, useImagingStore, PlateSolveResult } from '../stores'
-import { useUIStore } from '../stores/uiStore'
 import { formatCoordinate } from '../lib/coordinates'
+import { errorMessage } from '../services/api'
 
 interface PlateSolveDialogProps {
   open: boolean
@@ -48,14 +48,14 @@ export function PlateSolveDialog({
 }: PlateSolveDialogProps) {
   const { currentTelescopeId, telescopes, getCurrentStatus, addActivity } = useTelescopeStore()
   const { plateSolveResult, isPlateSolving } = useImagingStore()
-  const { plateSolveApiKey } = useUIStore()
-  const { plateSolve } = useImaging()
+  const { plateSolve, syncMount } = useImaging()
 
   const [showAdvanced, setShowAdvanced] = useState(false)
-  const [scaleLower, setScaleLower] = useState<number | undefined>(undefined)
-  const [scaleUpper, setScaleUpper] = useState<number | undefined>(undefined)
-  const [radius, setRadius] = useState<number | undefined>(10)
   const [timeout, setTimeoutValue] = useState(60)
+  const [isSyncing, setIsSyncing] = useState(false)
+  // The position the mount was last synced to, so the button can say so
+  const [syncedTo, setSyncedTo] = useState<string | null>(null)
+  const [syncError, setSyncError] = useState<string | null>(null)
   const [progress, setProgress] = useState(0)
 
   const currentTelescope = telescopes.find(t => t.id === currentTelescopeId)
@@ -94,21 +94,15 @@ export function PlateSolveDialog({
     if (!currentTelescopeId) return
 
     addActivity(currentTelescopeId, 'info', 'Starting plate solve...')
+    setSyncedTo(null)
+    setSyncError(null)
 
     try {
-      const result = await plateSolve(undefined, undefined, {
-        apiKey: plateSolveApiKey || undefined,
-        scaleLower,
-        scaleUpper,
-        centerRa: currentStatus?.ra,
-        centerDec: currentStatus?.dec,
-        radius,
-        timeout,
-      })
+      const result = await plateSolve(currentTelescopeId, { timeout })
 
       if (result.status === 'success') {
         addActivity(currentTelescopeId, 'success',
-          `Plate solve successful: RA ${result.ra?.toFixed(4)}°, Dec ${result.dec?.toFixed(4)}°`)
+          `Plate solve successful: RA ${formatCoordinate(result.ra, 'ra')}, Dec ${formatCoordinate(result.dec, 'dec')}`)
         onSolved?.(result)
       } else if (result.status === 'failed') {
         addActivity(currentTelescopeId, 'error', `Plate solve failed: ${result.error || 'Unknown error'}`)
@@ -116,18 +110,33 @@ export function PlateSolveDialog({
         addActivity(currentTelescopeId, 'warning', 'Plate solve timed out')
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Plate solve failed'
-      addActivity(currentTelescopeId, 'error', message)
+      addActivity(currentTelescopeId, 'error', errorMessage(error))
     }
-  }, [currentTelescopeId, plateSolveApiKey, scaleLower, scaleUpper, currentStatus, radius, timeout, plateSolve, addActivity, onSolved])
+  }, [currentTelescopeId, timeout, plateSolve, addActivity, onSolved])
 
-  const handleSyncMount = useCallback(() => {
-    if (plateSolveResult?.ra !== undefined && plateSolveResult?.dec !== undefined) {
-      onSyncMount?.(plateSolveResult.ra, plateSolveResult.dec)
-      addActivity(currentTelescopeId || 'system', 'success',
-        `Mount synced to RA ${plateSolveResult.ra.toFixed(4)}°, Dec ${plateSolveResult.dec.toFixed(4)}°`)
+  const solvedRaHours = plateSolveResult?.raHours
+  const solvedDec = plateSolveResult?.dec
+  const solvedKey =
+    solvedRaHours !== undefined && solvedDec !== undefined ? `${solvedRaHours},${solvedDec}` : null
+
+  const handleSyncMount = useCallback(async () => {
+    if (!currentTelescopeId || solvedRaHours === undefined || solvedDec === undefined) return
+    const where = `RA ${formatCoordinate(solvedRaHours * 15, 'ra')}, Dec ${formatCoordinate(solvedDec, 'dec')}`
+    setIsSyncing(true)
+    setSyncError(null)
+    try {
+      await syncMount(currentTelescopeId, solvedRaHours, solvedDec)
+      setSyncedTo(`${solvedRaHours},${solvedDec}`)
+      addActivity(currentTelescopeId, 'success', `Mount synced to ${where}`)
+      onSyncMount?.(solvedRaHours * 15, solvedDec)
+    } catch (error) {
+      const message = errorMessage(error)
+      setSyncError(message)
+      addActivity(currentTelescopeId, 'error', `Mount sync failed: ${message}`)
+    } finally {
+      setIsSyncing(false)
     }
-  }, [plateSolveResult, currentTelescopeId, addActivity, onSyncMount])
+  }, [currentTelescopeId, solvedRaHours, solvedDec, syncMount, addActivity, onSyncMount])
 
   const getStatusIcon = () => {
     switch (plateSolveResult?.status) {
@@ -154,7 +163,7 @@ export function PlateSolveDialog({
             Plate Solve
           </DialogTitle>
           <DialogDescription>
-            Identify the exact sky position from the current image
+            Find where the telescope is really pointing, using its own solver
           </DialogDescription>
         </DialogHeader>
 
@@ -162,14 +171,6 @@ export function PlateSolveDialog({
           <div className="py-8 text-center text-muted-foreground">
             <Compass className="h-12 w-12 mx-auto mb-3 opacity-50" />
             <p>Connect to a telescope to plate solve</p>
-          </div>
-        ) : !plateSolveApiKey ? (
-          <div className="py-8 text-center">
-            <AlertTriangle className="h-12 w-12 mx-auto mb-3 text-yellow-500" />
-            <p className="font-medium">API Key Required</p>
-            <p className="text-sm text-muted-foreground mt-1">
-              Configure your Astrometry.net API key in Settings
-            </p>
           </div>
         ) : (
           <div className="space-y-4 py-4">
@@ -211,16 +212,18 @@ export function PlateSolveDialog({
                           <p className="font-mono">{plateSolveResult.orientation.toFixed(1)}°</p>
                         </div>
                       )}
-                      {plateSolveResult.pixscale !== undefined && (
+                      {plateSolveResult.widthDeg !== undefined && plateSolveResult.heightDeg !== undefined && (
                         <div>
-                          <p className="text-muted-foreground">Pixel Scale</p>
-                          <p className="font-mono">{plateSolveResult.pixscale.toFixed(2)}"/px</p>
+                          <p className="text-muted-foreground">Field</p>
+                          <p className="font-mono">
+                            {plateSolveResult.widthDeg.toFixed(2)}° × {plateSolveResult.heightDeg.toFixed(2)}°
+                          </p>
                         </div>
                       )}
-                      {plateSolveResult.radius !== undefined && (
+                      {plateSolveResult.starCount !== undefined && (
                         <div>
-                          <p className="text-muted-foreground">Field Radius</p>
-                          <p className="font-mono">{plateSolveResult.radius.toFixed(2)}°</p>
+                          <p className="text-muted-foreground">Stars</p>
+                          <p className="font-mono">{plateSolveResult.starCount}</p>
                         </div>
                       )}
                     </div>
@@ -247,6 +250,9 @@ export function PlateSolveDialog({
 
                 {plateSolveResult.error && (
                   <p className="text-sm text-destructive">{plateSolveResult.error}</p>
+                )}
+                {syncError && (
+                  <p className="text-sm text-destructive" role="alert">Sync failed: {syncError}</p>
                 )}
               </div>
             )}
@@ -284,46 +290,12 @@ export function PlateSolveDialog({
               <CollapsibleContent className="space-y-3 pt-3">
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <Label className="text-xs">Scale Lower (arcsec/px)</Label>
-                    <Input
-                      type="number"
-                      step="0.1"
-                      value={scaleLower || ''}
-                      onChange={(e) => setScaleLower(e.target.value ? parseFloat(e.target.value) : undefined)}
-                      placeholder="Auto"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Scale Upper (arcsec/px)</Label>
-                    <Input
-                      type="number"
-                      step="0.1"
-                      value={scaleUpper || ''}
-                      onChange={(e) => setScaleUpper(e.target.value ? parseFloat(e.target.value) : undefined)}
-                      placeholder="Auto"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <Label className="text-xs">Search Radius (degrees)</Label>
-                    <Input
-                      type="number"
-                      step="1"
-                      min="1"
-                      max="180"
-                      value={radius || ''}
-                      onChange={(e) => setRadius(e.target.value ? parseFloat(e.target.value) : undefined)}
-                      placeholder="10"
-                    />
-                  </div>
-                  <div className="space-y-1">
                     <Label className="text-xs">Timeout (seconds)</Label>
                     <Input
                       type="number"
                       step="10"
-                      min="30"
-                      max="300"
+                      min="5"
+                      max="180"
                       value={timeout}
                       onChange={(e) => setTimeoutValue(parseInt(e.target.value) || 60)}
                     />
@@ -339,16 +311,26 @@ export function PlateSolveDialog({
             Close
           </Button>
 
-          {plateSolveResult?.status === 'success' && onSyncMount && (
-            <Button variant="secondary" onClick={handleSyncMount}>
-              <RefreshCw className="h-4 w-4 mr-2" />
-              Sync Mount
+          {plateSolveResult?.status === 'success' && solvedKey && (
+            <Button
+              variant="secondary"
+              onClick={handleSyncMount}
+              disabled={isSyncing || !isConnected || syncedTo === solvedKey}
+            >
+              {isSyncing ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : syncedTo === solvedKey ? (
+                <Check className="h-4 w-4 mr-2" />
+              ) : (
+                <RefreshCw className="h-4 w-4 mr-2" />
+              )}
+              {syncedTo === solvedKey ? 'Mount Synced' : 'Sync Mount'}
             </Button>
           )}
 
           <Button
             onClick={handleSolve}
-            disabled={isPlateSolving || !isConnected || !plateSolveApiKey}
+            disabled={isPlateSolving || !isConnected}
           >
             {isPlateSolving ? (
               <>

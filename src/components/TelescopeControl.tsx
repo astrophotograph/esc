@@ -556,7 +556,7 @@ export function TelescopeControl() {
         open={showPlateSolveDialog}
         onOpenChange={setShowPlateSolveDialog}
         onSolved={(result) => {
-          if (result.ra && result.dec) {
+          if (result.ra !== undefined && result.dec !== undefined) {
             addLog(`✓ Plate solved: RA ${result.ra.toFixed(4)}°, Dec ${result.dec.toFixed(4)}°`)
           }
         }}

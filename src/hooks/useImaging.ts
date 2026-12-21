@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { invoke } from '../services/api'
+import { invoke, errorMessage } from '../services/api'
 import { useImagingStore, useTelescopeStore, ProcessedImage, EnhancementSettings } from '../stores'
 
 // API response types
@@ -26,18 +26,17 @@ interface EnhancementMethodsResult {
   sharpen: Array<{ id: string; name: string; description: string }>
 }
 
-interface PlateSolveResult {
-  status: string
-  job_id?: string
-  submission_id?: string
+/** What `telescope_solve` answers. */
+interface SolveAnswer {
+  success: boolean
+  status: 'success' | 'failed' | 'timeout'
+  solver?: string
   ra?: number
+  raHours?: number
   dec?: number
-  orientation?: number
-  pixscale?: number
-  radius?: number
-  width_deg?: number
-  height_deg?: number
-  objects_in_field?: string[]
+  fovDeg?: [number, number] | null
+  orientation?: number | null
+  starCount?: number | null
   error?: string
 }
 
@@ -311,68 +310,69 @@ export function useImaging() {
   }, [setEnhancementMethods])
 
   /**
-   * Plate solve an image
+   * Solve the telescope's current frame with the telescope's own solver.
+   * Resolves with the result whether or not it solved; throws only when the
+   * command could not be run (not connected, link down).
    */
   const plateSolve = useCallback(async (
-    imagePath?: string,
-    imageBase64?: string,
-    options?: {
-      apiKey?: string
-      scaleLower?: number
-      scaleUpper?: number
-      centerRa?: number
-      centerDec?: number
-      radius?: number
-      downsampleFactor?: number
-      timeout?: number
-    }
+    telescopeId: string,
+    options?: { timeout?: number },
   ) => {
     setIsPlateSolving(true)
     setPlateSolveResult({ status: 'pending' })
 
     try {
-      const resultJson = await invoke<string>('imaging_plate_solve', {
-        params: {
-          image_path: imagePath,
-          image_base64: imageBase64,
-          api_key: options?.apiKey,
-          scale_lower: options?.scaleLower,
-          scale_upper: options?.scaleUpper,
-          center_ra: options?.centerRa,
-          center_dec: options?.centerDec,
-          radius: options?.radius,
-          downsample_factor: options?.downsampleFactor,
-          timeout: options?.timeout,
-        }
+      const answer = await invoke<SolveAnswer>('telescope_solve', {
+        telescopeId,
+        timeoutSecs: options?.timeout,
       })
 
-      const result: PlateSolveResult = JSON.parse(resultJson)
-
-      const solveResult = {
-        status: result.status as 'pending' | 'processing' | 'success' | 'failed' | 'timeout',
-        jobId: result.job_id,
-        submissionId: result.submission_id,
-        ra: result.ra,
-        dec: result.dec,
-        orientation: result.orientation,
-        pixscale: result.pixscale,
-        radius: result.radius,
-        widthDeg: result.width_deg,
-        heightDeg: result.height_deg,
-        objectsInField: result.objects_in_field,
-        error: result.error,
-      }
+      const solveResult =
+        answer.status === 'success'
+          ? {
+              status: 'success' as const,
+              solver: answer.solver,
+              ra: answer.ra,
+              raHours: answer.raHours,
+              dec: answer.dec,
+              orientation: answer.orientation ?? undefined,
+              // The telescope gives the short side first
+              widthDeg: answer.fovDeg?.[0],
+              heightDeg: answer.fovDeg?.[1],
+              starCount: answer.starCount ?? undefined,
+            }
+          : {
+              status: answer.status === 'timeout' ? ('timeout' as const) : ('failed' as const),
+              solver: answer.solver,
+              starCount: answer.starCount ?? undefined,
+              error: answer.error || 'Plate solve failed',
+            }
 
       setPlateSolveResult(solveResult)
       return solveResult
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Plate solve failed'
+      const message = errorMessage(error)
       setPlateSolveResult({ status: 'failed', error: message })
       throw error
     } finally {
       setIsPlateSolving(false)
     }
   }, [setPlateSolveResult, setIsPlateSolving])
+
+  /**
+   * Tell the mount it is pointing at this position (hours, degrees).
+   * Throws when the telescope did not take it.
+   */
+  const syncMount = useCallback(async (telescopeId: string, raHours: number, dec: number) => {
+    const answer = await invoke<{ success?: boolean; error?: string }>('telescope_sync', {
+      telescopeId,
+      ra: raHours,
+      dec,
+    })
+    if (answer?.success === false) {
+      throw new Error(answer.error || 'The telescope refused the sync')
+    }
+  }, [])
 
   /**
    * Delete a processed image
@@ -420,5 +420,6 @@ export function useImaging() {
 
     // Plate solving
     plateSolve,
+    syncMount,
   }
 }

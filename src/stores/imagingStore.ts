@@ -54,7 +54,10 @@ export interface PlateSolveResult {
   status: 'pending' | 'processing' | 'success' | 'failed' | 'timeout'
   jobId?: string
   submissionId?: string
+  /** Right ascension of the centre, degrees (what `formatCoordinate` takes). */
   ra?: number
+  /** The same in hours, which is what a sync and a goto take. */
+  raHours?: number
   dec?: number
   orientation?: number
   pixscale?: number
@@ -62,6 +65,9 @@ export interface PlateSolveResult {
   widthDeg?: number
   heightDeg?: number
   objectsInField?: string[]
+  /** Which solver answered, e.g. `seestar`. */
+  solver?: string
+  starCount?: number
   error?: string
 }
 

@@ -17,6 +17,7 @@ pub mod imaging;
 pub mod motion;
 pub mod schedule;
 pub mod settings;
+pub mod solve;
 
 use std::sync::Arc;
 
@@ -132,6 +133,8 @@ const COMMANDS: &[&str] = &[
     "telescope_start_recording",
     "telescope_stop_recording",
     "telescope_plate_solve",
+    "telescope_solve",
+    "telescope_sync",
     "telescope_start_stack",
     "telescope_stop_stack",
     "telescope_get_stacking_status",
@@ -260,6 +263,8 @@ async fn run(ctx: &Ctx<'_>, name: &str, payload: &Value) -> Result<Value, Comman
         "telescope_plate_solve" => {
             imaging::telescope_plate_solve(ctx, params(name, payload)?).await
         }
+        "telescope_solve" => solve::telescope_solve(ctx, params(name, payload)?).await,
+        "telescope_sync" => solve::telescope_sync(ctx, params(name, payload)?).await,
         "telescope_start_stack" => {
             imaging::telescope_start_stack(ctx, params(name, payload)?).await
         }

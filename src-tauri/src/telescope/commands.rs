@@ -622,6 +622,54 @@ pub async fn telescope_stop_recording(
     Ok(result)
 }
 
+/// Solve the current frame with the telescope's solver and wait for the
+/// position.
+#[tauri::command]
+pub async fn telescope_solve(
+    state: State<'_, AppState>,
+    telescope_id: String,
+    timeout_secs: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    tracing::info!("Solve and wait for telescope {}", telescope_id);
+
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_solve",
+        serde_json::json!({ "telescopeId": telescope_id, "timeoutSecs": timeout_secs }),
+    )
+    .await?;
+
+    Ok(result)
+}
+
+/// Tell the mount it is pointing at this position (hours, degrees).
+#[tauri::command]
+pub async fn telescope_sync(
+    state: State<'_, AppState>,
+    telescope_id: String,
+    ra: f64,
+    dec: f64,
+) -> Result<serde_json::Value, String> {
+    tracing::info!("Sync telescope {} to RA {} h, Dec {}", telescope_id, ra, dec);
+
+    let ctx = crate::core::Ctx {
+        state: state.inner(),
+        events: &crate::core::NoEvents,
+    };
+    let result = crate::core::dispatch(
+        &ctx,
+        "telescope_sync",
+        serde_json::json!({ "telescopeId": telescope_id, "ra": ra, "dec": dec }),
+    )
+    .await?;
+
+    Ok(result)
+}
+
 /// Run plate solving on current image
 #[tauri::command]
 pub async fn telescope_plate_solve(

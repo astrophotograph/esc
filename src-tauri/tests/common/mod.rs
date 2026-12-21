@@ -133,6 +133,17 @@ struct Shared {
     events: Vec<Value>,
     /// Every client message the mock has received, in order.
     received: Mutex<Vec<Value>>,
+    /// What a test said a method does, in place of the recorded response.
+    scripted: HashMap<String, Scripted>,
+}
+
+/// What the mock does when it receives a method: answer with `response`
+/// (the recorded one, or a bare success, when `None`), then push `events`
+/// in order.
+#[derive(Clone, Default)]
+pub struct Scripted {
+    pub response: Option<Value>,
+    pub events: Vec<Value>,
 }
 
 /// Handle to a running replay mock. Drop it to stop accepting new connections.
@@ -145,6 +156,11 @@ pub struct ReplayServer {
 impl ReplayServer {
     /// Start a mock telescope that replays `session`.
     pub async fn start(session: &Session) -> Self {
+        Self::start_scripted(session, HashMap::new()).await
+    }
+
+    /// [`start`](Self::start), with some methods doing what the test says.
+    pub async fn start_scripted(session: &Session, scripted: HashMap<String, Scripted>) -> Self {
         let mut responses = HashMap::new();
         for resp in session.responses() {
             if let Some(method) = resp.get("method").and_then(Value::as_str) {
@@ -157,6 +173,7 @@ impl ReplayServer {
             responses,
             events: session.events(),
             received: Mutex::new(Vec::new()),
+            scripted,
         });
 
         let control = TcpListener::bind("127.0.0.1:0").await.expect("bind control");
@@ -249,7 +266,11 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
         let id = msg.get("id").cloned().unwrap_or(json!(0));
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
 
-        let mut response = shared.responses.get(method).cloned().unwrap_or_else(|| {
+        let scripted = shared.scripted.get(method);
+        let recorded = scripted
+            .and_then(|s| s.response.clone())
+            .or_else(|| shared.responses.get(method).cloned());
+        let mut response = recorded.unwrap_or_else(|| {
             // Unmodeled / fire-and-forget command: synthesize a bare success so
             // the client's correlation (and heartbeats) don't time out.
             json!({"jsonrpc": "2.0", "method": method, "code": 0, "result": {}})
@@ -259,6 +280,11 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
         }
         if out_tx.send(response.to_string()).await.is_err() {
             break;
+        }
+        for event in scripted.map(|s| s.events.clone()).unwrap_or_default() {
+            if out_tx.send(event.to_string()).await.is_err() {
+                break;
+            }
         }
     }
 
