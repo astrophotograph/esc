@@ -79,9 +79,18 @@ pub async fn connect_telescope(ctx: &Ctx<'_>, args: Connect) -> Result<Value, Co
             "Unsupported protocol: {protocol}"
         )));
     }
-    let client = open_seestar(state, &telescope_id, &host, port)
-        .await
-        .map_err(CommandError::device)?;
+    let client = match open_seestar(state, &telescope_id, &host, port).await {
+        Ok(client) => client,
+        Err(reason) => {
+            let reason = for_a_person(&reason);
+            // Not "connecting" for ever: the streams would answer "still
+            // connecting" to every request.
+            if let Some(t) = state.telescopes.write().get_mut(&telescope_id) {
+                t.status = ConnectionStatus::Error(reason.clone());
+            }
+            return Err(CommandError::device(reason));
+        }
+    };
 
     {
         let mut telescopes = state.telescopes.write();
@@ -97,6 +106,19 @@ pub async fn connect_telescope(ctx: &Ctx<'_>, args: Connect) -> Result<Value, Co
     );
 
     Ok(json!({ "success": true }))
+}
+
+/// Why a connection failed, said in terms of this app where the library's
+/// words are about the library.
+fn for_a_person(reason: &str) -> String {
+    if reason.contains("requires client verification") {
+        "This telescope's firmware needs an interop key and none is configured. \
+         Set the Seestar Interop PEM path in Settings (or SEESTAR_INTEROP_PEM) \
+         and connect again."
+            .to_string()
+    } else {
+        reason.to_string()
+    }
 }
 
 /// Connect a Seestar client and start what runs for as long as it is

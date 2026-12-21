@@ -28,11 +28,20 @@ With the imaging port refusing connections:
 The one place that knows is `SeestarClient::is_imaging_connected()`, which is
 false throughout, and ESC shows it nowhere.
 
-## Suggested direction
+## Fixed 2026-12-20
 
-- Add the imaging link's state to the status (`imagingConnected`), from
-  `is_imaging_connected()`.
-- Have `telescope_start_recording` and `imaging_start` answer with an error,
-  or a warning member, when the imaging link is down.
-- A frame age in the status would also catch a stream that started and then
-  stalled.
+- The status has `imagingConnected`, from `is_imaging_connected()`. The
+  picture area shows a notice when a connected telescope reports it false.
+- `telescope_start_recording`, `imaging_start` and `telescope_set_view_mode`
+  still succeed (the request is queued, and the connection may be on its way
+  up just after connecting) and carry `streamWarning` when the imaging
+  connection is down. The frontend logs it when a view is started.
+
+The lists above describe what was so before.
+
+## Still open
+
+- A stream that started and then stalled: the connection is up and no frame
+  arrives. A frame age in the status would catch it.
+- `connect_telescope` itself says nothing about the imaging connection; the
+  first status poll after it does.

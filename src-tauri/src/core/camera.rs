@@ -65,9 +65,18 @@ pub async fn telescope_focus_increment(
 ) -> Result<Value, CommandError> {
     let client = client(ctx.state, &args.telescope_id)?;
 
-    // Read the position, then write position + increment. Two of these at
-    // once can lose one of the two steps; that is known and is not this
-    // function's to fix.
+    // Read the position, then write position + increment, one step at a
+    // time for a telescope: two at once would both start from the same
+    // position and one would be lost.
+    let turn = ctx
+        .state
+        .focus_steps
+        .lock()
+        .entry(args.telescope_id.clone())
+        .or_default()
+        .clone();
+    let _turn = turn.lock().await;
+
     let current_resp = client
         .send_command(Command::GetFocuserPosition)
         .await
@@ -129,7 +138,18 @@ pub async fn telescope_get_focuser_position(
     args: TelescopeOnly,
 ) -> Result<Value, CommandError> {
     let client = client(ctx.state, &args.telescope_id)?;
-    response_to_json(client.send_command(Command::GetFocuserPosition).await)
+    let resp = client.send_command(Command::GetFocuserPosition).await;
+    // `position` is the number itself, whichever way the telescope gave it
+    let position = resp
+        .as_ref()
+        .ok()
+        .and_then(|r| r.result.as_ref())
+        .and_then(focuser_step);
+    let mut answer = response_to_json(resp)?;
+    if let (Some(position), Some(answer)) = (position, answer.as_object_mut()) {
+        answer.insert("position".to_string(), json!(position));
+    }
+    Ok(answer)
 }
 
 /// `telescope_set_gain`: the camera's gain.

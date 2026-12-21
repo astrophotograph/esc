@@ -54,6 +54,30 @@ describe('VideoFeed', () => {
 
   const snapshots = () => fetchMock.mock.calls.filter(([url]) => String(url).includes('/snapshot/'))
 
+  it('says so when the telescope is connected but the imaging connection is down', async () => {
+    connected('Stack')
+    useTelescopeStore.setState({
+      telescopeStatus: { t1: { stage: 'Stack', imagingConnected: false } },
+    } as never)
+    render(<VideoFeed telescopeId="t1" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('No imaging connection')
+  })
+
+  it('says nothing about the imaging connection when it is up or not reported', async () => {
+    connected('Stack')
+    const { unmount } = render(<VideoFeed telescopeId="t1" />)
+    await waitFor(() => expect(screen.getByAltText('Telescope live feed')).toBeTruthy())
+    expect(screen.queryByRole('alert')).toBeNull()
+    unmount()
+
+    useTelescopeStore.setState({
+      telescopeStatus: { t1: { stage: 'Stack', imagingConnected: true } },
+    } as never)
+    render(<VideoFeed telescopeId="t1" />)
+    await waitFor(() => expect(screen.getByAltText('Telescope live feed')).toBeTruthy())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('shows server snapshots while there is no linear frame', async () => {
     connected('Stack')
     render(<VideoFeed telescopeId="t1" />)

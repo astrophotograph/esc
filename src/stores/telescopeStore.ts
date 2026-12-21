@@ -61,6 +61,11 @@ export interface TelescopeStatus {
   mountType?: string
   isTracking?: boolean
   isGoto?: boolean
+  /**
+   * Whether the connection the picture comes over is up. `false` on a
+   * connected telescope means no picture can arrive.
+   */
+  imagingConnected?: boolean
   gotoError?: string | null
   temperatureC?: number
   batteryPercent?: number

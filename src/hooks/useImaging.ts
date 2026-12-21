@@ -6,6 +6,8 @@ import { useImagingStore, useTelescopeStore, ProcessedImage, EnhancementSettings
 interface ImagingResponse {
   success?: boolean
   error?: string
+  /** Set when the view started but the imaging connection is down. */
+  streamWarning?: string
 }
 
 interface ProcessedImageResult {
@@ -97,6 +99,7 @@ export function useImaging() {
           isActive: true,
         })
         addActivity(telescopeId, 'success', `Started imaging: ${exposure}ms, gain ${gain}`)
+        if (result.streamWarning) addActivity(telescopeId, 'warning', result.streamWarning)
         return true
       } else {
         throw new Error(result.error || 'Failed to start imaging')

@@ -68,6 +68,8 @@ export function VideoFeed({
   const activeTelescope = telescopes.find(t => t.id === activeTelescopeId)
   const isConnected = activeTelescope?.status === 'connected'
   const isConnecting = activeTelescope?.status === 'connecting'
+  // Connected, and the backend says the connection the picture uses is down
+  const imagingDown = isConnected && streamStatus?.imagingConnected === false
 
   // Idle = connected but not actively imaging. The backend reports stage:
   // "Idle" in that case; we also treat "status not loaded yet" (stage
@@ -462,6 +464,16 @@ export function VideoFeed({
         </span>
         {error && <span className="text-yellow-400 text-xs ml-1">({error})</span>}
       </div>
+
+      {/* The telescope is connected but the picture has no way to arrive */}
+      {imagingDown && (
+        <div
+          role="alert"
+          className="absolute top-16 right-4 max-w-xs bg-yellow-900/80 text-yellow-100 text-xs px-3 py-2 rounded-lg"
+        >
+          No imaging connection to the telescope: no picture can arrive until it is back.
+        </div>
+      )}
 
       {/* Telescope ID badge */}
       <div className="absolute bottom-4 left-4 bg-black/50 px-3 py-2 rounded-lg">

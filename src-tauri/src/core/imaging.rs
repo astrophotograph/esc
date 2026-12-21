@@ -64,7 +64,10 @@ pub async fn imaging_start(ctx: &Ctx<'_>, args: ImagingStart) -> Result<Value, C
                 e
             );
         }
-        return Ok(json!({ "success": true, "already_running": stage }));
+        return Ok(with_stream_warning(
+            json!({ "success": true, "already_running": stage }),
+            &client,
+        ));
     }
 
     let result = response_to_json(
@@ -101,7 +104,7 @@ pub async fn imaging_start(ctx: &Ctx<'_>, args: ImagingStart) -> Result<Value, C
         }),
     );
 
-    Ok(result)
+    Ok(with_stream_warning(result, &client))
 }
 
 /// `imaging_stop`: stop the whole view.
@@ -137,7 +140,25 @@ pub async fn telescope_start_recording(
         .begin_streaming()
         .await
         .map_err(|e| CommandError::device(e.to_string()))?;
-    Ok(json!({ "success": true }))
+    Ok(with_stream_warning(json!({ "success": true }), &client))
+}
+
+/// What is said when a picture was asked for and the connection it comes
+/// over is down.
+pub const NO_IMAGING_LINK: &str =
+    "The imaging connection to the telescope is down, so no picture will arrive until it is back";
+
+/// Asking for the stream only queues the request, so it cannot fail when
+/// the imaging connection is down. Say so in the answer: `streamWarning`.
+/// The command is not failed for it, because the connection may be on its
+/// way up (just after connecting) and the request is then delivered.
+fn with_stream_warning(mut answer: Value, client: &scopinator_seestar::SeestarClient) -> Value {
+    if !client.is_imaging_connected() {
+        if let Some(answer) = answer.as_object_mut() {
+            answer.insert("streamWarning".to_string(), json!(NO_IMAGING_LINK));
+        }
+    }
+    answer
 }
 
 /// `telescope_stop_recording`: stop the frame stream.
@@ -291,5 +312,5 @@ pub async fn telescope_set_view_mode(
         );
     }
 
-    Ok(result)
+    Ok(with_stream_warning(result, &client))
 }

@@ -28,6 +28,10 @@ pub struct TelescopeStatus {
     /// Declination in degrees.
     pub dec: Option<f64>,
     pub is_goto: Option<bool>,
+    /// Whether the connection the picture comes over is up. `false` on a
+    /// connected telescope means no picture can arrive, whatever the
+    /// commands that start one answered. Absent when not connected.
+    pub imaging_connected: Option<bool>,
     /// Why the last goto failed (e.g. "mount goto failed (code 501)"), until
     /// the next goto starts. Comes from events, not from the status commands.
     pub goto_error: Option<String>,
@@ -212,6 +216,7 @@ pub async fn telescope_status(
         view_val.as_ref(),
     );
     status.goto_error = state.goto_errors.read().get(telescope_id).cloned();
+    status.imaging_connected = Some(client.is_imaging_connected());
     Ok(status)
 }
 
@@ -240,6 +245,7 @@ pub fn parse_status_from_results(
         ra: None,
         dec: None,
         is_goto: None,
+        imaging_connected: None,
         goto_error: None,
         is_tracking: None,
         mount_type: None,

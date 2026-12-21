@@ -23,6 +23,7 @@ interface RawTelescopeStatus {
   mountType?: string
   isTracking?: boolean
   isGoto?: boolean
+  imagingConnected?: boolean | null
   gotoError?: string | null
   temperatureC?: number
   batteryPercent?: number
@@ -90,6 +91,7 @@ const isManuallyMoving = useUIStore((s) => s.isManuallyMoving)
           mountType: result.mountType,
           isTracking: result.isTracking,
           isGoto: result.isGoto,
+          imagingConnected: result.imagingConnected ?? undefined,
           gotoError: result.gotoError ?? null,
           temperatureC: result.temperatureC,
           batteryPercent: result.batteryPercent,

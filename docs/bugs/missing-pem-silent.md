@@ -27,7 +27,7 @@ a marked request, the connection fails at once:
 
 So the person is told, in the answer to Connect, that a key is needed.
 
-## What is still wrong
+## What was still wrong
 
 1. **The telescope stays marked "connecting".** `connect_telescope` sets the
    entry to `Connecting` before it tries and does not set it back when the
@@ -50,9 +50,15 @@ succeeds and the first status poll marks it disconnected
 (`src-tauri/tests/status_lifecycle.rs`). A telescope that answers every
 request with an error is shown as connected with every field empty.
 
-## Suggested direction
+## Fixed 2026-12-20
 
-- On a failed connect, set the entry to `Error(reason)` (the variant exists)
-  or back to `Disconnected`.
-- Translate the library's error into where to set the key in ESC.
-- Carry the reason for `connected: false` in the status.
+- Points 1 and 2. A failed connect now sets the entry to `Error(reason)`, so
+  the streams answer with the reason and not "still connecting". The reason
+  for a missing key reads: "This telescope's firmware needs an interop key
+  and none is configured. Set the Seestar Interop PEM path in Settings (or
+  SEESTAR_INTEROP_PEM) and connect again."
+
+## Still open
+
+- Point 3: the status carries no reason for `connected: false`.
+- Point 4: the warning in the log before the attempt.

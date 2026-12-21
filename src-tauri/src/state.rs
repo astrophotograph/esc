@@ -23,6 +23,10 @@ pub struct AppState {
     pub frames: Arc<crate::streaming::frame::FrameCache>,
     /// How each telescope's picture is shown (see `view`).
     pub views: Arc<crate::view::ViewStore>,
+    /// One per telescope, held while a focus step reads the position and
+    /// writes the new one, so that two steps cannot both start from the
+    /// same position.
+    pub focus_steps: FocusSteps,
 }
 
 impl Default for AppState {
@@ -35,9 +39,13 @@ impl Default for AppState {
             bus: crate::core::events::new_bus(),
             frames: Default::default(),
             views: Default::default(),
+            focus_steps: Default::default(),
         }
     }
 }
+
+/// A lock per telescope ID for focus steps.
+pub type FocusSteps = Arc<parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
 
 /// Last goto failure per telescope ID.
 pub type GotoErrors = Arc<RwLock<HashMap<String, String>>>;
@@ -102,6 +110,7 @@ impl Clone for AppState {
             bus: self.bus.clone(),
             frames: Arc::clone(&self.frames),
             views: Arc::clone(&self.views),
+            focus_steps: Arc::clone(&self.focus_steps),
         }
     }
 }

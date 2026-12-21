@@ -55,9 +55,10 @@ async fn connecting_without_a_key_fails_and_says_a_key_is_needed() {
     println!("after {:?}: {err:?}; marked {}", began.elapsed(), marked(&state));
 
     assert_eq!(err.code, "device");
+    // Said in this app's terms: what is missing and where it goes.
     assert!(
-        err.message.contains("requires client verification")
-            && err.message.contains("interop key"),
+        err.message.contains("needs an interop key")
+            && err.message.contains("Seestar Interop PEM path in Settings"),
         "{}",
         err.message
     );
@@ -70,9 +71,19 @@ async fn connecting_without_a_key_fails_and_says_a_key_is_needed() {
         assert_eq!(server.count(method), 0, "{method}");
     }
 
-    // Defect, pinned: the failed connect leaves the telescope marked
-    // "connecting", and nothing takes it out of that state.
-    assert_eq!(marked(&state), json!("connecting"));
+    // Not left "connecting": the entry says it failed, and why.
+    let marked = marked(&state);
+    assert!(
+        marked["error"].as_str().unwrap().contains("needs an interop key"),
+        "{marked}"
+    );
+
+    // A second attempt is made, and fails the same way.
+    let again = dispatch(&ctx, "connect_telescope", json!({ "telescopeId": "t1" }))
+        .await
+        .expect_err("still no key");
+    assert_eq!(again.code, "device");
+    assert_eq!(server.count("get_verify_str"), 2);
 }
 
 #[tokio::test]
@@ -88,7 +99,7 @@ async fn the_web_api_refuses_the_same_way_and_later_commands_say_not_connected()
         connect["body"]["error"]
             .as_str()
             .unwrap()
-            .contains("requires client verification"),
+            .contains("needs an interop key"),
         "{connect}"
     );
 

@@ -1,8 +1,8 @@
 # Inputs to the mount and the focuser
 
 Three defects were listed in the test plan. Two were fixed when the commands
-moved into the command core and the guard; one remains; a fourth was found
-while writing the tests. State as of 2026-12-20.
+moved into the command core and the guard; the third, and a fourth found
+while writing the tests, were fixed afterwards. State as of 2026-12-20.
 
 ## 1. A goto with a missing or malformed coordinate slewed to RA 0, Dec 0 — fixed
 
@@ -17,18 +17,20 @@ off the sky. Tests: `core::tests` in `src-tauri/src/core/mod.rs`,
 The guard clamps them (`JogLimits`, `src-tauri/src/guard/ranges.rs`). Tests:
 `src-tauri/tests/core_guard.rs`, `src-tauri/tests/guard_e2e.rs`.
 
-## 3. Two focus steps at once lose one — open
+## 3. Two focus steps at once lost one — fixed 2026-12-20
 
 `telescope_focus_increment` reads the focuser position and then writes
 position + increment (`src-tauri/src/core/camera.rs`). Two steps of 10 from
-1000, asked for together, both read 1000 and both write 1010; the focuser ends
-at 1010, not 1020. Pinned by `two_steps_at_once_lose_one` in
-`src-tauri/tests/focus_increment.rs`.
+1000, asked for together, both read 1000 and both wrote 1010; the focuser ended
+at 1010, not 1020 (`src-tauri/tests/focus_increment.rs`).
 
 Likely in practice: a double click, or two browser tabs.
 
-Suggested direction: one step at a time per telescope (a lock held across the
-read and the write), or a relative move if the telescope has one.
+Fix: one step at a time per telescope. A lock per telescope
+(`AppState::focus_steps`) is held across the read and the write; steps on
+different telescopes do not wait for each other. Tests:
+`two_steps_at_once_take_turns`, `steps_on_two_telescopes_do_not_wait_for_each_other`.
+The description above is of the behaviour before the fix.
 
 ## 4. A focus step never worked against a real telescope — fixed 2026-12-20
 
@@ -38,7 +40,7 @@ The step command looked for `result.step`, found nothing, and answered
 "Focuser position unknown; not moving" every time. It now reads either form.
 Test: `a_step_from_the_position_a_real_telescope_reports`.
 
-Still open beside it: the frontend's `getFocuserPosition`
+Beside it, also fixed: the frontend's `getFocuserPosition`
 (`src/hooks/useTelescope.ts`) reads `result.position` from
-`telescope_get_focuser_position`, which answers `{success, response: 1517}`,
-so it gets nothing. Not changed.
+`telescope_get_focuser_position`, which answered `{success, response: 1517}`.
+The answer now also has `position`.
