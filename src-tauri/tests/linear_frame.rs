@@ -39,6 +39,15 @@ fn wire_frame(img_type: u8, width: u16, height: u16, payload: &[u8]) -> Vec<u8> 
     frame
 }
 
+/// The same, as the answer to a `get_stacked_img` request: the telescope
+/// repeats the request's id, and this client's ids for that request start
+/// at 0x80.
+fn stacked_wire_frame(width: u16, height: u16, payload: &[u8]) -> Vec<u8> {
+    let mut frame = wire_frame(5, width, height, payload);
+    frame[15] = 0x80;
+    frame
+}
+
 /// 16-bit RGB, every sample `level`.
 fn rgb16(level: u16) -> Vec<u8> {
     (0..W as usize * H as usize * 3)
@@ -175,4 +184,67 @@ async fn a_frame_from_the_telescope_is_served_linear_and_only_once_per_frame() {
     assert_ne!(etag.as_deref(), Some(first_etag.as_str()));
     let (_, red) = first_red(&body);
     assert!((red - 12000.0 / 65535.0).abs() < 1e-4, "{red}");
+}
+
+/// While the telescope stacks, the stacked image is what is shown: the
+/// single exposures of the stream do not replace it.
+#[tokio::test]
+async fn a_stacked_image_is_not_replaced_by_the_single_exposures() {
+    let server = ReplayServer::start(&load_session(SESSION)).await;
+    let (imaging_addr, frames) = imaging_port().await;
+    let client = SeestarClient::connect_with_ports_and_config(
+        Ipv4Addr::LOCALHOST,
+        server.control_addr,
+        imaging_addr,
+        SeestarConfig {
+            interop_key: None,
+            response_timeout: Some(Duration::from_secs(2)),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("client should connect");
+    client
+        .wait_for_connection(Duration::from_secs(2))
+        .await
+        .expect("control link should come up");
+    let state = Arc::new(AppState::default());
+    state.telescopes.write().insert(
+        "t1".to_string(),
+        TelescopeConnection {
+            id: "t1".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: server.control_addr.port(),
+            protocol: "seestar".to_string(),
+            name: "mock".to_string(),
+            status: ConnectionStatus::Connected,
+            client: Some(Arc::new(client)),
+        },
+    );
+    let (status, _, _) = get(&state, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // A single exposure, before anything is stacked: shown
+    frames.send(wire_frame(5, W, H, &rgb16(1000))).unwrap();
+    let (_, etag, body) = get_until_not(&state, None, StatusCode::NO_CONTENT).await;
+    let sub_etag = etag.unwrap();
+    assert!((first_red(&body).1 - 1000.0 / 65535.0).abs() < 1e-4);
+
+    // The stacked image: shown
+    frames.send(stacked_wire_frame(W, H, &rgb16(20000))).unwrap();
+    let (_, etag, body) = get_until_not(&state, Some(&sub_etag), StatusCode::NOT_MODIFIED).await;
+    let stack_etag = etag.unwrap();
+    assert!((first_red(&body).1 - 20000.0 / 65535.0).abs() < 1e-4);
+
+    // The next single exposures: not shown
+    frames.send(wire_frame(5, W, H, &rgb16(1500))).unwrap();
+    frames.send(wire_frame(5, W, H, &rgb16(1600))).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (status, _, _) = get(&state, Some(&stack_etag)).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+
+    // The next stacked image: shown
+    frames.send(stacked_wire_frame(W, H, &rgb16(30000))).unwrap();
+    let (_, _, body) = get_until_not(&state, Some(&stack_etag), StatusCode::NOT_MODIFIED).await;
+    assert!((first_red(&body).1 - 30000.0 / 65535.0).abs() < 1e-4);
 }

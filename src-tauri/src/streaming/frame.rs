@@ -65,6 +65,63 @@ impl FrameSource {
     }
 }
 
+/// A stack is taken to be over when no stacked image has come for this long
+/// and nothing said it ended.
+const STACK_STALE_AFTER: Duration = Duration::from_secs(300);
+
+/// What to show while the telescope stacks.
+///
+/// The stream the telescope pushes is its single exposures. The stack, the
+/// picture that gets better with every exposure, has to be asked for
+/// (`get_stacked_img`), and the telescope says when there is a new one with
+/// a `Stack` event that carries the count of frames stacked. So: ask when
+/// that count goes up, and once a stack is on screen leave the single
+/// exposures out until the stack ends.
+#[derive(Debug, Default)]
+pub struct StackFollower {
+    /// The count of stacked frames last asked for.
+    asked_for: i32,
+    /// When the last stacked image arrived, while one is being shown.
+    showing_since: Option<Instant>,
+}
+
+impl StackFollower {
+    /// The telescope sent a `Stack` event. `true`: ask for the stacked image.
+    pub fn on_stack_event(&mut self, state: Option<&str>, stacked_frame: i32) -> bool {
+        if matches!(state, Some("cancel" | "complete" | "fail")) {
+            // Over: single exposures are shown again, and the next stack
+            // starts counting from nothing.
+            *self = Self::default();
+            return false;
+        }
+        if stacked_frame < self.asked_for {
+            // A new stack began without the end of the last one being seen
+            *self = Self::default();
+        }
+        if stacked_frame > self.asked_for {
+            self.asked_for = stacked_frame;
+            return true;
+        }
+        false
+    }
+
+    /// An image arrived. `true`: show it.
+    pub fn on_image(&mut self, is_stack: bool, now: Instant) -> bool {
+        if is_stack {
+            self.showing_since = Some(now);
+            return true;
+        }
+        match self.showing_since {
+            Some(since) if now.duration_since(since) < STACK_STALE_AFTER => false,
+            Some(_) => {
+                self.showing_since = None;
+                true
+            }
+            None => true,
+        }
+    }
+}
+
 /// One frame, ready to send.
 pub struct LinearFrame {
     /// Changes with every frame; quoted, as it goes in the `ETag` header.
@@ -228,24 +285,59 @@ fn ensure_watcher(state: &Arc<AppState>, telescope_id: &str, client: Arc<Seestar
     // Subscribe before returning, so a frame that arrives while the task is
     // starting is not missed.
     let mut frames = client.subscribe_frames();
+    let mut events = client.subscribe_events();
+    // Not kept alive from here: the watcher ends with the client.
+    let asker = Arc::downgrade(&client);
     drop(client);
     tokio::spawn(async move {
+        use scopinator_seestar::connection::imaging::request_id;
+        use scopinator_seestar::event::SeestarEvent;
+
         info!("linear frames: watching '{id}'");
+        let mut stack = StackFollower::default();
+        let mut events_open = true;
         loop {
-            let frame = match tokio::time::timeout(IDLE_AFTER, frames.recv()).await {
-                Ok(Ok(frame)) => frame,
-                Ok(Err(RecvError::Lagged(n))) => {
-                    debug!("linear frames: '{id}' skipped {n} frames");
+            let frame = tokio::select! {
+                frame = tokio::time::timeout(IDLE_AFTER, frames.recv()) => match frame {
+                    Ok(Ok(frame)) => frame,
+                    Ok(Err(RecvError::Lagged(n))) => {
+                        debug!("linear frames: '{id}' skipped {n} frames");
+                        continue;
+                    }
+                    Ok(Err(RecvError::Closed)) => break,
+                    Err(_) if cache.idle(&id) => break,
+                    Err(_) => continue,
+                },
+                event = events.recv(), if events_open => {
+                    match event {
+                        Ok(SeestarEvent::Stack(data)) => {
+                            if stack.on_stack_event(data.state.as_deref(), data.stacked_frame) {
+                                // The answer comes back among the frames
+                                // above; only a refusal is of interest here.
+                                if let Some(client) = asker.upgrade() {
+                                    let (id, n) = (id.clone(), data.stacked_frame);
+                                    tokio::spawn(async move {
+                                        if let Err(e) = client.get_stacked_image().await {
+                                            debug!("linear frames: '{id}': stack of {n} not fetched: {e}");
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => events_open = false,
+                    }
                     continue;
                 }
-                Ok(Err(RecvError::Closed)) => break,
-                Err(_) if cache.idle(&id) => break,
-                Err(_) => continue,
             };
             if cache.idle(&id) {
                 break;
             }
             if !frame.header.is_image() {
+                continue;
+            }
+            if !stack.on_image(request_id::is_stack(frame.header.request_id), Instant::now()) {
+                // A single exposure, while the stack is on screen
                 continue;
             }
             let (width, height) = (frame.header.width as u32, frame.header.height as u32);
@@ -663,5 +755,61 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let (status, _, _) = get(&state, "/frame/b", &[]).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[test]
+    fn the_stack_is_asked_for_when_another_frame_has_been_stacked() {
+        let mut stack = StackFollower::default();
+        // stacking, nothing stacked yet
+        assert!(!stack.on_stack_event(Some("working"), 0));
+        assert!(stack.on_stack_event(Some("frame_complete"), 1));
+        // the same count again (a dropped frame) is not asked for twice
+        assert!(!stack.on_stack_event(Some("frame_complete"), 1));
+        assert!(stack.on_stack_event(None, 2));
+        // joined in the middle of a session: the first count seen is asked for
+        let mut late = StackFollower::default();
+        assert!(late.on_stack_event(Some("frame_complete"), 57));
+    }
+
+    #[test]
+    fn single_exposures_are_left_out_while_a_stack_is_shown() {
+        let mut stack = StackFollower::default();
+        let t0 = Instant::now();
+        // before any stacked image, the stream is shown
+        assert!(stack.on_image(false, t0));
+        assert!(stack.on_image(true, t0));
+        assert!(!stack.on_image(false, t0 + Duration::from_secs(10)));
+        assert!(stack.on_image(true, t0 + Duration::from_secs(20)));
+        assert!(!stack.on_image(false, t0 + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn the_stream_comes_back_when_the_stack_ends() {
+        let t0 = Instant::now();
+        for end in ["cancel", "complete", "fail"] {
+            let mut stack = StackFollower::default();
+            assert!(stack.on_stack_event(Some("frame_complete"), 3));
+            assert!(stack.on_image(true, t0));
+            assert!(!stack.on_stack_event(Some(end), 3));
+            assert!(stack.on_image(false, t0), "{end}");
+            // and the next stack is asked for from its first frame
+            assert!(stack.on_stack_event(Some("frame_complete"), 1), "{end}");
+        }
+
+        // An end nobody reported, then a new stack counting from one: its
+        // first image is asked for, and the stream shows until it arrives
+        let mut stack = StackFollower::default();
+        assert!(stack.on_stack_event(Some("frame_complete"), 9));
+        assert!(stack.on_image(true, t0));
+        assert!(stack.on_stack_event(Some("frame_complete"), 1));
+        assert!(stack.on_image(false, t0));
+
+        // An end nobody reported, then silence: the stream comes back after a while
+        let mut stack = StackFollower::default();
+        assert!(stack.on_stack_event(Some("frame_complete"), 9));
+        assert!(stack.on_image(true, t0));
+        assert!(!stack.on_image(false, t0 + STACK_STALE_AFTER - Duration::from_secs(1)));
+        assert!(stack.on_image(false, t0 + STACK_STALE_AFTER));
+        assert!(stack.on_image(false, t0 + STACK_STALE_AFTER + Duration::from_secs(1)));
     }
 }
