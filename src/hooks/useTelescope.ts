@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { invoke, invokePointing } from '../services/api'
 import { useTelescopeStore, TelescopeInfo, TelescopeStatus } from '../stores'
+import { raHoursToDegrees } from '../lib/coordinates'
 
 // API response types
 interface ApiResponse {
@@ -206,7 +207,8 @@ export function useTelescope() {
       })
 
       const status: TelescopeStatus = {
-        ra: result.ra,
+        // Hours from the backend, degrees in the store
+        ra: raHoursToDegrees(result.ra),
         dec: result.dec,
         tracking: result.isTracking,
         slewing: result.isGoto,

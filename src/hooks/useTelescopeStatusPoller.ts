@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { invoke } from '../services/api'
 import { useTelescopeStore } from '../stores/telescopeStore'
 import { useUIStore } from '../stores/uiStore'
+import { raHoursToDegrees } from '../lib/coordinates'
 
 // When connected and active, poll this fast; when moving, use FAST interval.
 // These are the *minimum* gaps between polls — the next poll doesn't fire until
@@ -76,7 +77,8 @@ const isManuallyMoving = useUIStore((s) => s.isManuallyMoving)
 
         updateTelescopeStatus(telescopeId, {
           connected: result.connected,
-          ra: result.ra,
+          // Hours from the backend, degrees in the store
+          ra: raHoursToDegrees(result.ra),
           dec: result.dec,
           // The store's older names for the same two facts
           tracking: result.isTracking,

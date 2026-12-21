@@ -16,6 +16,7 @@ vi.mock('../../services/api', () => ({ invoke }))
 import { useTelescopeStatusPoller } from '../useTelescopeStatusPoller'
 import { useTelescopeStore } from '../../stores/telescopeStore'
 import { useUIStore } from '../../stores/uiStore'
+import { formatCoordinate } from '../../lib/coordinates'
 
 const contractDir = resolve(__dirname, '../../../tests/contract')
 
@@ -108,6 +109,30 @@ describe('get_telescope_status contract', () => {
     expect(stored?.parked).toBe(status.parked)
     expect(stored?.gainMode).toBe(status.gainMode)
     for (const field of missing) expect(stored?.[field]).toBeUndefined()
+  })
+
+  it('stores the right ascension in degrees: the backend sends hours', async () => {
+    // Aldebaran as `scope_get_equ_coord` read it on the hardware
+    invoke.mockResolvedValue({ ...statuses[0].status, connected: true, ra: 4.624444, dec: 16.5625 })
+
+    const { unmount } = renderHook(() => useTelescopeStatusPoller())
+    await vi.advanceTimersByTimeAsync(600)
+    unmount()
+
+    const stored = useTelescopeStore.getState().telescopeStatus[telescopeId]
+    expect(stored?.ra).toBeCloseTo(69.36666, 5)
+    expect(stored?.dec).toBe(16.5625)
+    expect(formatCoordinate(stored?.ra, 'ra')).toBe('4h 37m 28.0s')
+  })
+
+  it('has no right ascension when the backend has none', async () => {
+    invoke.mockResolvedValue({ ...statuses[0].status, connected: true, ra: null, dec: null })
+
+    const { unmount } = renderHook(() => useTelescopeStatusPoller())
+    await vi.advanceTimersByTimeAsync(600)
+    unmount()
+
+    expect(useTelescopeStore.getState().telescopeStatus[telescopeId]?.ra).toBeUndefined()
   })
 
   it('every field a backend sends is read by the poller', async () => {

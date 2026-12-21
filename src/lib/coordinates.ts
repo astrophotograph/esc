@@ -19,6 +19,15 @@ export function formatRA(raDegrees: number): string {
 }
 
 /**
+ * The backend reports the mount's right ascension in **hours**, as the
+ * telescope does; everything on screen works in degrees. `null` (no position
+ * yet) and anything that is not a number become `undefined`.
+ */
+export function raHoursToDegrees(raHours: number | null | undefined): number | undefined {
+  return typeof raHours === 'number' && Number.isFinite(raHours) ? raHours * 15 : undefined
+}
+
+/**
  * Format a declination given in **degrees** as a signed `±Dd° Mm' Ss.s"` string.
  */
 export function formatDec(decDegrees: number): string {

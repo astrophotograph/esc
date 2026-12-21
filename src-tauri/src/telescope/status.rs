@@ -22,7 +22,10 @@ pub struct TelescopeStatus {
     pub temperature_c: Option<f32>,
     pub humidity_percent: Option<f32>,
     pub dew_heater_power: Option<i32>,
+    /// Right ascension in hours, as the telescope reports it
+    /// (`scope_get_equ_coord`) and as `goto_target` takes it.
     pub ra: Option<f64>,
+    /// Declination in degrees.
     pub dec: Option<f64>,
     pub is_goto: Option<bool>,
     /// Why the last goto failed (e.g. "mount goto failed (code 501)"), until

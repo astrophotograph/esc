@@ -46,7 +46,9 @@ export interface BalanceSensorData {
 
 export interface TelescopeStatus {
   connected?: boolean
+  /** Right ascension in degrees (0 to 360). The backend sends hours. */
   ra?: number
+  /** Declination in degrees. */
   dec?: number
   alt?: number
   az?: number
