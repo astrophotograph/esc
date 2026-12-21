@@ -11,20 +11,24 @@
 //!     protocol (newline-delimited JSON-RPC) and answers a real
 //!     `scopinator_seestar::SeestarClient` with the *recorded* responses and
 //!     async events — i.e. an end-to-end replay of traffic that actually
-//!     happened on the wire.
+//!     happened on the wire. A test can also say what a method does
+//!     instead ([`Reply`]): answer something else, answer with a device
+//!     error, say nothing, or drop the link; and it can silence or drop
+//!     everything, to stand for a telescope that has gone away.
 
 #![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// One captured control-channel message.
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +130,42 @@ pub fn load_all_sessions() -> Vec<Session> {
 // with the recorded responses/events from a captured session.
 // ============================================================================
 
+/// What the mock does with one call of a method.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    /// The response recorded for the method, or a bare success when the
+    /// session has none.
+    Recorded,
+    /// Code 0 with this `result`.
+    Result(Value),
+    /// This whole response; the request's `id` is put in.
+    Response(Value),
+    /// A device error: this code and message, no result.
+    Error(i64, String),
+    /// Take the request and never answer.
+    Silent,
+    /// Close the connection without answering.
+    Drop,
+}
+
+/// What a method does: the reply for each call in turn (the last one for
+/// every call after), then these events after each answer.
+#[derive(Debug, Clone, Default)]
+struct Plan {
+    replies: Vec<Reply>,
+    calls: usize,
+    events: Vec<Value>,
+}
+
+/// What the mock does when it receives a method: answer with `response`
+/// (the recorded one, or a bare success, when `None`), then push `events`
+/// in order. For [`ReplayServer::start_scripted`].
+#[derive(Clone, Default)]
+pub struct Scripted {
+    pub response: Option<Value>,
+    pub events: Vec<Value>,
+}
+
 struct Shared {
     /// method -> recorded response template; the request's `id` is substituted in.
     responses: HashMap<String, Value>,
@@ -134,16 +174,27 @@ struct Shared {
     /// Every client message the mock has received, in order.
     received: Mutex<Vec<Value>>,
     /// What a test said a method does, in place of the recorded response.
-    scripted: HashMap<String, Scripted>,
+    plans: Mutex<HashMap<String, Plan>>,
+    /// While set, nothing is answered and no event is pushed.
+    silent: AtomicBool,
+    /// Control connections accepted so far.
+    connections: AtomicUsize,
+    /// Changing this closes every open control connection.
+    drop_generation: watch::Sender<u64>,
 }
 
-/// What the mock does when it receives a method: answer with `response`
-/// (the recorded one, or a bare success, when `None`), then push `events`
-/// in order.
-#[derive(Clone, Default)]
-pub struct Scripted {
-    pub response: Option<Value>,
-    pub events: Vec<Value>,
+impl Shared {
+    /// The reply for this call of `method`, and the events to push after it.
+    fn next(&self, method: &str) -> (Reply, Vec<Value>) {
+        let mut plans = self.plans.lock().unwrap();
+        let Some(plan) = plans.get_mut(method) else {
+            return (Reply::Recorded, Vec::new());
+        };
+        let index = plan.calls.min(plan.replies.len().saturating_sub(1));
+        plan.calls += 1;
+        let reply = plan.replies.get(index).cloned().unwrap_or(Reply::Recorded);
+        (reply, plan.events.clone())
+    }
 }
 
 /// Handle to a running replay mock. Drop it to stop accepting new connections.
@@ -168,12 +219,27 @@ impl ReplayServer {
                 responses.entry(method.to_string()).or_insert(resp);
             }
         }
+        let plans = scripted
+            .into_iter()
+            .map(|(method, s)| {
+                let reply = s.response.map_or(Reply::Recorded, Reply::Response);
+                let plan = Plan {
+                    replies: vec![reply],
+                    calls: 0,
+                    events: s.events,
+                };
+                (method, plan)
+            })
+            .collect();
 
         let shared = Arc::new(Shared {
             responses,
             events: session.events(),
             received: Mutex::new(Vec::new()),
-            scripted,
+            plans: Mutex::new(plans),
+            silent: AtomicBool::new(false),
+            connections: AtomicUsize::new(0),
+            drop_generation: watch::channel(0).0,
         });
 
         let control = TcpListener::bind("127.0.0.1:0").await.expect("bind control");
@@ -186,6 +252,7 @@ impl ReplayServer {
             let shared = Arc::clone(&shared);
             tokio::spawn(async move {
                 while let Ok((stream, _)) = control.accept().await {
+                    shared.connections.fetch_add(1, Ordering::SeqCst);
                     let shared = Arc::clone(&shared);
                     tokio::spawn(async move { serve_control(stream, shared).await });
                 }
@@ -218,10 +285,74 @@ impl ReplayServer {
     pub fn event_count(&self) -> usize {
         self.shared.events.len()
     }
+
+    // ---- Scripting: what a method does from now on ----------------------
+
+    /// Each call of `method` gets the next of these; the last one repeats.
+    /// Counting starts again from the first.
+    pub fn respond_seq(&self, method: &str, replies: Vec<Reply>) {
+        let mut plans = self.shared.plans.lock().unwrap();
+        let plan = plans.entry(method.to_string()).or_default();
+        plan.replies = replies;
+        plan.calls = 0;
+    }
+
+    /// Every call of `method` is answered with code 0 and this `result`.
+    pub fn respond(&self, method: &str, result: Value) {
+        self.respond_seq(method, vec![Reply::Result(result)]);
+    }
+
+    /// Every call of `method` is answered with a device error.
+    pub fn respond_error(&self, method: &str, code: i64, message: &str) {
+        self.respond_seq(method, vec![Reply::Error(code, message.to_string())]);
+    }
+
+    /// `method` is taken and never answered.
+    pub fn silent_on(&self, method: &str) {
+        self.respond_seq(method, vec![Reply::Silent]);
+    }
+
+    /// The connection is closed when `method` arrives.
+    pub fn drop_on(&self, method: &str) {
+        self.respond_seq(method, vec![Reply::Drop]);
+    }
+
+    /// `method` goes back to its recorded response.
+    pub fn reset(&self, method: &str) {
+        self.shared.plans.lock().unwrap().remove(method);
+    }
+
+    /// While `true`, the mock answers nothing and pushes nothing: a
+    /// telescope that is there on the network and says nothing. Requests
+    /// are still recorded. A method a test has scripted (`respond`,
+    /// `respond_seq`, ...) still does what its script says.
+    pub fn silence(&self, silent: bool) {
+        self.shared.silent.store(silent, Ordering::SeqCst);
+    }
+
+    /// Close every open control connection. New ones are still accepted.
+    pub fn drop_connections(&self) {
+        self.shared.drop_generation.send_modify(|g| *g += 1);
+    }
+
+    /// Control connections accepted so far: 1 after the first connect, one
+    /// more for each reconnect.
+    pub fn connection_count(&self) -> usize {
+        self.shared.connections.load(Ordering::SeqCst)
+    }
+
+    /// How many requests with this method have arrived.
+    pub fn count(&self, method: &str) -> usize {
+        self.received()
+            .iter()
+            .filter(|m| m["method"].as_str() == Some(method))
+            .count()
+    }
 }
 
 async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
     let (read_half, mut write_half) = stream.into_split();
+    let mut dropped = shared.drop_generation.subscribe();
 
     // Single writer task drains an mpsc channel so the reader and the
     // event-pusher can both write to the socket without interleaving bytes.
@@ -241,9 +372,13 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
     {
         let events = shared.events.clone();
         let out_tx = out_tx.clone();
+        let shared = Arc::clone(&shared);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
             for ev in events {
+                if shared.silent.load(Ordering::SeqCst) {
+                    break;
+                }
                 if out_tx.send(ev.to_string()).await.is_err() {
                     break;
                 }
@@ -253,7 +388,14 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
 
     // Read client commands; reply with the recorded response per method.
     let mut lines = BufReader::new(read_half).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = tokio::select! {
+            _ = dropped.changed() => break,
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => line,
+                _ => break,
+            },
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -266,28 +408,126 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
         let id = msg.get("id").cloned().unwrap_or(json!(0));
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
 
-        let scripted = shared.scripted.get(method);
-        let recorded = scripted
-            .and_then(|s| s.response.clone())
-            .or_else(|| shared.responses.get(method).cloned());
-        let mut response = recorded.unwrap_or_else(|| {
-            // Unmodeled / fire-and-forget command: synthesize a bare success so
-            // the client's correlation (and heartbeats) don't time out.
-            json!({"jsonrpc": "2.0", "method": method, "code": 0, "result": {}})
-        });
+        // What a test said about this method holds even while the mock is
+        // otherwise silent.
+        let planned = shared.plans.lock().unwrap().contains_key(method);
+        if !planned && shared.silent.load(Ordering::SeqCst) {
+            continue;
+        }
+        let (reply, events) = shared.next(method);
+        let mut response = match reply {
+            Reply::Silent => continue,
+            Reply::Drop => break,
+            Reply::Recorded => shared.responses.get(method).cloned().unwrap_or_else(|| {
+                // Unmodeled / fire-and-forget command: synthesize a bare success so
+                // the client's correlation (and heartbeats) don't time out.
+                json!({"jsonrpc": "2.0", "method": method, "code": 0, "result": {}})
+            }),
+            Reply::Result(result) => {
+                json!({"jsonrpc": "2.0", "method": method, "code": 0, "result": result})
+            }
+            Reply::Response(response) => response,
+            Reply::Error(code, message) => {
+                json!({"jsonrpc": "2.0", "method": method, "code": code, "error": message, "result": null})
+            }
+        };
         if let Some(obj) = response.as_object_mut() {
             obj.insert("id".to_string(), id);
         }
         if out_tx.send(response.to_string()).await.is_err() {
             break;
         }
-        for event in scripted.map(|s| s.events.clone()).unwrap_or_default() {
+        for event in events {
             if out_tx.send(event.to_string()).await.is_err() {
                 break;
             }
         }
     }
 
+    // Closing the write half is what the client sees as the link going down.
     drop(out_tx);
+    writer.abort();
     let _ = writer.await;
+}
+
+// ============================================================================
+// An app state talking to the mock
+// ============================================================================
+
+/// A client connected to `server`, giving up on a request after `patience`.
+pub async fn client_for(
+    server: &ReplayServer,
+    imaging_addr: SocketAddr,
+    patience: std::time::Duration,
+) -> scopinator_seestar::SeestarClient {
+    use scopinator_seestar::{SeestarClient, SeestarConfig};
+    let config = SeestarConfig {
+        interop_key: None,
+        response_timeout: Some(patience),
+        ..Default::default()
+    };
+    let client = SeestarClient::connect_with_ports_and_config(
+        std::net::Ipv4Addr::LOCALHOST,
+        server.control_addr,
+        imaging_addr,
+        config,
+    )
+    .await
+    .expect("client should connect to the replay mock");
+    client
+        .wait_for_connection(std::time::Duration::from_secs(5))
+        .await
+        .expect("control link should come up");
+    client
+}
+
+/// An `AppState` with one telescope, "t1", at the mock's address, with this
+/// client (or none) and this status.
+pub fn state_with(
+    server: &ReplayServer,
+    client: Option<scopinator_seestar::SeestarClient>,
+    status: eesc_lib::state::ConnectionStatus,
+) -> eesc_lib::state::AppState {
+    let state = eesc_lib::state::AppState::default();
+    state.telescopes.write().insert(
+        "t1".to_string(),
+        eesc_lib::state::TelescopeConnection {
+            id: "t1".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: server.control_addr.port(),
+            protocol: "seestar".to_string(),
+            name: "mock".to_string(),
+            status,
+            client: client.map(Arc::new),
+        },
+    );
+    state
+}
+
+/// Wait until `done` says so, looking every few milliseconds; panics with
+/// `what` after `limit`.
+pub async fn until(what: &str, limit: std::time::Duration, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + limit;
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Ask the web server, as a browser does: `POST /api/<command>`. The answer
+/// is `{ status, body }`.
+pub async fn ask_web(state: &eesc_lib::state::AppState, command: &str, request: &Value) -> Value {
+    use tower::ServiceExt;
+    let router = eesc_lib::web::create_router(Arc::new(state.clone()), None);
+    let http = axum::http::Request::post(format!("/api/{command}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(request.to_string()))
+        .unwrap();
+    let response = router.oneshot(http).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    json!({ "status": status, "body": body })
 }

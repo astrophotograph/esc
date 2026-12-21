@@ -43,6 +43,13 @@ pub async fn telescope_focus(ctx: &Ctx<'_>, args: Focus) -> Result<Value, Comman
     Ok(result)
 }
 
+/// The position in a `get_focuser_position` result. The telescope answers
+/// with the bare number (`"result": 1517`); `{"step": 1517}` is read too.
+fn focuser_step(result: &Value) -> Option<i32> {
+    let step = result.as_i64().or_else(|| result.get("step")?.as_i64())?;
+    i32::try_from(step).ok()
+}
+
 /// `telescope_focus_increment`: move the focuser by a number of steps.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,10 +77,8 @@ pub async fn telescope_focus_increment(
     let current_pos = current_resp
         .result
         .as_ref()
-        .and_then(|v| v.get("step"))
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| CommandError::device("Focuser position unknown; not moving"))?
-        as i32;
+        .and_then(focuser_step)
+        .ok_or_else(|| CommandError::device("Focuser position unknown; not moving"))?;
     let new_pos = current_pos + args.increment;
 
     let result = response_to_json(
